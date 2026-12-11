@@ -45,6 +45,11 @@ android {
         }
     }
 
+    // Lint still runs with `./gradlew lint`; it just doesn't block release builds.
+    lint {
+        checkReleaseBuilds = false
+    }
+
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")

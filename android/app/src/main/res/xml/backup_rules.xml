@@ -3,5 +3,4 @@
 <full-backup-content>
     <include domain="file" path="." />
     <include domain="root" path="app_flutter/" />
-    <exclude domain="root" path="cache/" />
 </full-backup-content>
