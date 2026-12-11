@@ -13,7 +13,7 @@ const kSyncFolderName = 'Notes sync';
 const kGoogleClientId = String.fromEnvironment('GOOGLE_CLIENT_ID', defaultValue: _clientIdFile);
 
 /// Filled in once the Google Cloud project exists.
-const _clientIdFile = '';
+const _clientIdFile = '773363839376-pfp9grbh80nis6q6ifdkrons77u25iao.apps.googleusercontent.com';
 
 /// Address of the website that shows the synced notes.
 const kNotesWebUrl = String.fromEnvironment('NOTES_WEB_URL', defaultValue: 'https://schizophirelia.github.io/notes-web/');

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -16,8 +17,11 @@ class AutoSync {
   static Timer? _timer;
   static String? lastError;
 
+  /// Off under `flutter test`, so widget tests don't leave timers behind.
+  static bool active = !Platform.environment.containsKey('FLUTTER_TEST');
+
   static void kick(LocalStore store, {Duration delay = const Duration(seconds: 3)}) {
-    if (!GoogleAuth.instance.configured) return;
+    if (!active || !GoogleAuth.instance.configured) return;
     _timer?.cancel();
     _timer = Timer(delay, () => _go(store));
   }
