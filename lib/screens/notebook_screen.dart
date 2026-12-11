@@ -1,0 +1,1566 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../audio/audio_controller.dart';
+import '../audio/audio_service.dart';
+import '../canvas/notebook_controller.dart';
+import '../canvas/page_canvas.dart';
+import '../data/local_store.dart';
+import '../export/page_renderer.dart';
+import '../import/importer.dart';
+import '../models/models.dart';
+import '../search/handwriting.dart';
+import '../study/flashcards.dart';
+import '../study/study_timer.dart';
+import '../theme.dart';
+import '../widgets/app_icons.dart';
+import '../widgets/color_picker.dart';
+import '../widgets/designs.dart';
+import '../widgets/tool_glyph.dart';
+import 'audio_bar.dart';
+import 'design_sheet.dart';
+import 'notebook_dialogs.dart';
+import 'page_sidebar.dart';
+import 'split_screen.dart';
+import 'study_screen.dart';
+
+/// Makes the audio service; tests swap in a fake.
+AudioService Function() audioServiceFactory = DeviceAudioService.new;
+
+/// Makes the handwriting reader; null where ML Kit isn't available.
+InkRecognizer? Function() inkRecognizerFactory =
+    () => !kIsWeb && (Platform.isAndroid || Platform.isIOS) ? MlKitInkRecognizer() : null;
+
+class NotebookScreen extends StatefulWidget {
+  const NotebookScreen({
+    super.key,
+    required this.notebook,
+    required this.store,
+    this.initialPageId,
+    this.onClose,
+    this.compact = false,
+  });
+  final Notebook notebook;
+  final LocalStore store;
+
+  /// Open at this page (from a link).
+  final String? initialPageId;
+
+  /// In split screen: closes this side.
+  final VoidCallback? onClose;
+
+  /// Narrow layout (split screen): fewer buttons in the app bar.
+  final bool compact;
+
+  @override
+  State<NotebookScreen> createState() => _NotebookScreenState();
+}
+
+class _NotebookScreenState extends State<NotebookScreen> {
+  late final NotebookController c = NotebookController(widget.notebook, widget.store);
+  late final StudyTimer _timer = StudyTimer(widget.notebook, onLogged: () => c.changed())
+    ..onPhaseEnd = (breakStarts) {
+      if (mounted) _toast(breakStarts ? 'Focus block done. Take a 5 minute break.' : 'Break over. Back to it!');
+    };
+  bool _timerOpen = false;
+  late final String _assets = widget.store.assetsDir(c.notebook.id).path;
+  AudioController? _audioCtl; // made on first use, so the microphone plugin only starts if you record
+  AudioController get _audio => _audioCtl ??= AudioController(c, audioServiceFactory(), _assets);
+  bool get _recording => _audioCtl?.isRecording ?? false;
+  int _visiblePage = 0;
+  bool _sidebar = false;
+  bool _audioOpen = false;
+  InkRecognizer? _recognizer;
+  Timer? _indexTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    c.loadPenPrefs();
+    c.addListener(_scheduleIndex);
+    final start = widget.initialPageId == null ? -1 : c.indexOfPage(widget.initialPageId!);
+    if (start > 0) {
+      c.pageIndex = start;
+      _visiblePage = start;
+      WidgetsBinding.instance.addPostFrameCallback((_) => c.goToPage(start));
+    }
+    c.onShapeSnapped = () => HapticFeedback.selectionClick();
+  }
+
+  /// Reads handwriting for search a few seconds after you stop writing.
+  void _scheduleIndex() {
+    _indexTimer?.cancel();
+    _indexTimer = Timer(const Duration(seconds: 4), _indexNow);
+  }
+
+  Future<void> _indexNow() async {
+    try {
+      _recognizer ??= inkRecognizerFactory();
+      final r = _recognizer;
+      if (r == null || !mounted) return;
+      if (await indexHandwriting(c.notebook, r)) await c.flush();
+    } catch (_) {
+      // No model yet (offline) or recognizer unavailable: try again later.
+    }
+  }
+
+  void _toast(String msg) =>
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(msg)));
+
+  InkRecognizer? get _reader => _recognizer ??= inkRecognizerFactory();
+
+  Future<void> _toText() async {
+    final r = _reader;
+    if (r == null) return _toast('Reading handwriting needs the Android or iPad app.');
+    _toast('Reading your handwriting…');
+    try {
+      final t = await c.convertSelectionToText(r.recognize);
+      if (mounted) _toast(t == null ? 'Couldn\'t read any handwriting there.' : 'Converted to text. Undo brings the ink back.');
+    } catch (_) {
+      if (mounted) _toast('Couldn\'t read it. The first time needs internet to download the reader.');
+    }
+  }
+
+  Future<void> _snip() async {
+    final ok = await c.snipSelection(PageRenderer(widget.store.assetsDir(c.notebook.id).path).renderArea);
+    if (mounted) {
+      _toast(ok ? 'Snipped. Go to any page or notebook, pick the lasso and tap Paste.' : 'Select an area first.');
+    }
+  }
+
+  Future<void> _lookUp() async {
+    final r = _reader;
+    var text = '';
+    try {
+      text = r == null ? '' : await c.readSelection(r.recognize);
+    } catch (_) {}
+    if (text.isEmpty) {
+      text = c.page.texts.where((t) => c.selection.contains(t.id)).map((t) => t.text).join('\n');
+    }
+    if (!mounted) return;
+    await showLookUpSheet(context, text);
+  }
+
+  Future<void> _openLink(PageLink l) async {
+    if (l.notebookId == null || l.notebookId == c.notebook.id) {
+      final i = c.indexOfPage(l.pageId);
+      if (i >= 0) {
+        c.goToPage(i);
+      } else {
+        _toast('That page was deleted.');
+      }
+      return;
+    }
+    await c.flush();
+    final nb = await widget.store.loadNotebook(l.notebookId!);
+    if (!mounted) return;
+    if (nb == null) return _toast('That notebook was deleted.');
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => NotebookScreen(notebook: nb, store: widget.store, initialPageId: l.pageId),
+    ));
+  }
+
+  /// Somewhere sensible on the current page to drop a sticker or picture.
+  Offset get _dropPoint => Offset(c.page.width / 2, math.min(c.page.height / 2, 500));
+
+  Future<void> _study() async {
+    final deck = buildDeck(c.notebook);
+    final due = deck.where((k) => isDue(c.notebook, k)).length;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => StudyScreen(c: c, assetsDir: _assets, all: due == 0 && deck.isNotEmpty),
+    ));
+    c.revealedTapes.clear();
+    c.changed(save: false);
+  }
+
+  Future<void> _splitScreen() async {
+    final metas = (await widget.store.listNotebooks()).where((m) => m.id != c.notebook.id).toList();
+    if (!mounted) return;
+    if (metas.isEmpty) return _toast('Make another notebook first.');
+    final id = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Open side by side'),
+        children: [
+          for (final m in metas) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, m.id), child: Text(m.title))
+        ],
+      ),
+    );
+    if (id == null) return;
+    await c.flush();
+    final other = await widget.store.loadNotebook(id);
+    if (other == null || !mounted) return;
+    await Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
+      builder: (_) => SplitScreen(store: widget.store, left: c.notebook, right: other),
+    ));
+  }
+
+  Future<void> _more(String v) async {
+    switch (v) {
+      case 'export':
+        await showExportDialog(context, c);
+      case 'zoom':
+        c.toggleZoomWindow();
+      case 'ruler':
+        c.toggleRuler();
+      case 'shapes':
+        c.toggleShapeSnap();
+      case 'split':
+        await _splitScreen();
+      case 'audio':
+        setState(() => _audioOpen = !_audioOpen);
+      case 'view:scroll':
+        c.setViewMode(ViewMode.scroll);
+      case 'view:twoUp':
+        c.setViewMode(ViewMode.twoUp);
+      case 'view:book':
+        c.setViewMode(ViewMode.book);
+      case 'grid':
+        final i = await Navigator.of(context).push<int>(MaterialPageRoute(
+            builder: (_) => PageGridScreen(c: c, assetsDir: _assets)));
+        if (i != null) c.goToPage(i);
+    }
+  }
+
+  Future<void> _insert(String what) async {
+    final importer = Importer(widget.store);
+    final id = c.notebook.id;
+    try {
+      switch (what) {
+        case 'pdf':
+          final picked = await Importer.pickPdfFile();
+          if (picked == null || !mounted) return;
+          final progress = ValueNotifier<String>('Opening…');
+          showDialog<void>(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => AlertDialog(
+              title: Text('Adding "${picked.title}"'),
+              content: Row(children: [
+                const CircularProgressIndicator(),
+                const SizedBox(width: 20),
+                ValueListenableBuilder<String>(valueListenable: progress, builder: (_, v, __) => Text(v)),
+              ]),
+            ),
+          );
+          try {
+            final pages =
+                await importer.renderPdf(id, picked.path, onProgress: (d, t) => progress.value = 'Page $d of $t');
+            c.insertPages(pages);
+          } finally {
+            if (mounted) Navigator.of(context).pop();
+          }
+        case 'space':
+          final seen = c.viewRect.value;
+          c.insertSpaceAt(seen == null ? c.page.height / 2 : seen.center.dy);
+          _toast('Added room to write. Everything below moved down.');
+        case 'scan':
+          final pages = await importer.scanDocument(id);
+          if (pages.isNotEmpty) c.insertPages(pages);
+        case 'camera':
+        case 'gallery':
+          final page = await importer.pickPhoto(id, camera: what == 'camera');
+          if (page != null) c.insertPages([page]);
+        case 'layout':
+          final p = await showLayoutPicker(context,
+              title: 'New page', current: c.notebook.design.paper, paperColor: c.notebook.design.paperColor);
+          if (p != null) c.addPage(paper: p);
+        case 'template':
+          final page = await pickTemplatePage(context, widget.store, id, pickPdf: Importer.pickPdfFile);
+          if (page != null) c.insertPages([page]);
+        case 'sticker':
+          final s = await pickSticker(context);
+          if (s != null) c.addSticker(s, _dropPoint);
+        case 'picture':
+          final x = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 2000, imageQuality: 88);
+          if (x == null) return;
+          final bytes = await x.readAsBytes();
+          final size = await Importer.imageSize(bytes);
+          final name = await widget.store.addAsset(id, bytes, x.path.toLowerCase().endsWith('.png') ? 'png' : 'jpg');
+          c.addFreeImage(name, size.width, size.height, _dropPoint);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Couldn\'t add that ($e).')));
+      }
+    }
+  }
+
+  Future<void> _editDesign() async {
+    final nb = c.notebook;
+    final img = nb.design.coverImage;
+    final r = await DesignSheet.show(context,
+        title: nb.title,
+        design: nb.design,
+        isNew: false,
+        coverImageFile: img == null ? null : widget.store.assetFile(nb.id, img));
+    if (r == null) return;
+    nb
+      ..title = r.title
+      ..design = r.design;
+    c.changed();
+  }
+
+  @override
+  void dispose() {
+    _indexTimer?.cancel();
+    c.removeListener(_scheduleIndex);
+    _audioCtl?.dispose();
+    _recognizer?.dispose();
+    _timer.dispose();
+    c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        final deck = buildDeck(c.notebook);
+        final due = deck.where((k) => isDue(c.notebook, k)).length;
+        final compact = widget.compact;
+        return PopScope(
+          onPopInvokedWithResult: (_, __) => c.flush(),
+          child: Scaffold(
+            backgroundColor: context.pal.desk,
+            appBar: AppBar(
+              backgroundColor: context.pal.desk,
+              automaticallyImplyLeading: widget.onClose == null,
+              leading: widget.onClose == null
+                  ? null
+                  : IconButton(tooltip: 'Close this side', onPressed: widget.onClose, icon: Icon(AppIcons.close)),
+              titleSpacing: 0,
+              title: Row(children: [
+                IconButton(
+                  tooltip: 'Pages',
+                  isSelected: _sidebar,
+                  onPressed: () => setState(() => _sidebar = !_sidebar),
+                  icon: Icon(AppIcons.sidebar),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(c.notebook.title,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: context.pal.text)),
+                    Text(
+                      '${c.notebook.pages.length} page${c.notebook.pages.length == 1 ? '' : 's'} · ${c.page.title ?? c.page.paper.label}',
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: context.pal.muted),
+                    ),
+                  ]),
+                ),
+              ]),
+              actions: [
+                IconButton(tooltip: 'Undo', onPressed: c.canUndo ? c.undo : null, icon: Icon(AppIcons.undo)),
+                IconButton(tooltip: 'Redo', onPressed: c.canRedo ? c.redo : null, icon: Icon(AppIcons.redo)),
+                if (!compact) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: c.stylusOnly ? 'Stylus only: fingers pan' : 'Fingers draw too',
+                    isSelected: c.stylusOnly,
+                    onPressed: c.toggleStylusOnly,
+                    icon: Icon(AppIcons.fingersDraw),
+                    selectedIcon: Icon(AppIcons.stylusOnly),
+                  ),
+                  ListenableBuilder(
+                    listenable: _timer,
+                    builder: (context, _) => _timer.running || _timerOpen
+                        ? TextButton.icon(
+                            onPressed: () => setState(() => _timerOpen = !_timerOpen),
+                            icon: Icon(_timer.onBreak ? AppIcons.hourglass : AppIcons.timer, size: 20),
+                            label: Text(_timer.label,
+                                style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()])),
+                          )
+                        : IconButton(
+                            tooltip: 'Study timer',
+                            onPressed: () => setState(() => _timerOpen = true),
+                            icon: Icon(AppIcons.timer)),
+                  ),
+                  IconButton(
+                    tooltip: _recording ? 'Recording…' : 'Record audio',
+                    isSelected: _audioOpen || _recording,
+                    onPressed: () => setState(() => _audioOpen = !_audioOpen),
+                    icon: Icon(_recording ? AppIcons.micOn : AppIcons.mic,
+                        color: _recording ? context.pal.danger : null),
+                  ),
+                  IconButton(
+                    tooltip: deck.isEmpty ? 'Study flashcards' : 'Study: $due due of ${deck.length}',
+                    onPressed: _study,
+                    icon: Badge(
+                      isLabelVisible: due > 0,
+                      label: Text('$due'),
+                      child: Icon(AppIcons.study),
+                    ),
+                  ),
+                ],
+                _InsertMenu(onSelected: _insert),
+                if (!compact)
+                  IconButton(
+                      tooltip: 'Export or share PDF',
+                      onPressed: () => showExportDialog(context, c),
+                      icon: Icon(AppIcons.share)),
+                IconButton(tooltip: 'Cover and paper', onPressed: _editDesign, icon: Icon(AppIcons.design)),
+                _PageMenu(c: c, onMore: _more, compact: compact, audioOpen: _audioOpen),
+                const SizedBox(width: 6),
+              ],
+            ),
+            body: Row(children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                width: _sidebar ? 200 : 0,
+                child: ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.topLeft,
+                    minWidth: 200,
+                    maxWidth: 200,
+                    child: _sidebar
+                        ? DecoratedBox(
+                            decoration:
+                                BoxDecoration(border: Border(right: BorderSide(color: context.pal.border))),
+                            child: PageSidebar(
+                              c: c,
+                              assetsDir: _assets,
+                              visiblePage: _visiblePage,
+                              onClose: () => setState(() => _sidebar = false),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Stack(children: [
+                  Positioned.fill(
+                    child: DocumentCanvas(
+                      c: c,
+                      assetsDir: _assets,
+                      topInset: MediaQuery.sizeOf(context).width < 1000 ? 128 : 84,
+                      bottomInset: c.zoomBox != null ? 380 : 96,
+                      onVisiblePage: (i) => setState(() => _visiblePage = i),
+                      onOpenLink: _openLink,
+                      onAudioTap: (st) => _audioCtl?.playStroke(st),
+                      onPenDetected: () =>
+                          _toast('Pen found. Fingers now scroll and zoom, so your palm can rest on the screen.'),
+                    ),
+                  ),
+                  Positioned.fill(
+                      child: _FloatingTools(
+                        c: c,
+                        store: widget.store,
+                        actions: SelectionActions(
+                          link: () => showLinkDialog(context, c),
+                          toText: _toText,
+                          snip: _snip,
+                          lookUp: _lookUp,
+                        ))),
+                  if (c.notebook.whiteboard)
+                    Positioned(right: 16, bottom: 90, child: _Minimap(c: c, assetsDir: _assets)),
+                  if (_timerOpen)
+                    Positioned(
+                      top: 72,
+                      right: 16,
+                      child: _TimerCard(t: _timer, onClose: () => setState(() => _timerOpen = false)),
+                    ),
+                  if (_audioOpen || _recording)
+                    Positioned(
+                      top: 72,
+                      left: 12,
+                      right: 12,
+                      child: Center(child: AudioBar(a: _audio, onClose: () => setState(() => _audioOpen = false))),
+                    ),
+                  if (c.zoomBox != null)
+                    Positioned(left: 0, right: 0, bottom: 0, child: _ZoomPanel(c: c, assetsDir: _assets))
+                  else
+                    Positioned(
+                        bottom: 14, left: 12, right: 12, child: Center(child: _PageBar(c: c, visible: _visiblePage))),
+                ]),
+              ),
+            ]),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// The zoom writing window docked at the bottom, with controls.
+class _ZoomPanel extends StatelessWidget {
+  const _ZoomPanel({required this.c, required this.assetsDir});
+  final NotebookController c;
+  final String assetsDir;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: context.pal.panel,
+        border: Border(top: BorderSide(color: context.pal.border)),
+        boxShadow: [BoxShadow(color: context.pal.shadow.withValues(alpha: 0.12), blurRadius: 16, offset: const Offset(0, -4))],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 8, 0),
+            child: Row(children: [
+              Icon(AppIcons.zoomWindow, size: 18, color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: 8),
+              const Text('Zoom writing', style: TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text('Write in the strip; past the line it moves on.',
+                    overflow: TextOverflow.ellipsis, style: TextStyle(color: context.pal.muted)),
+              ),
+              const Spacer(),
+              IconButton(
+                  tooltip: 'Move left',
+                  onPressed: () => c.moveZoomBox(Offset(-c.zoomBox!.width * 0.5, 0)),
+                  icon: Icon(AppIcons.back)),
+              IconButton(
+                  tooltip: 'Move up',
+                  onPressed: () => c.moveZoomBox(Offset(0, -c.zoomBox!.height)),
+                  icon: Icon(AppIcons.pageUp)),
+              IconButton(
+                  tooltip: 'Move down',
+                  onPressed: () => c.moveZoomBox(Offset(0, c.zoomBox!.height)),
+                  icon: Icon(AppIcons.pageDown)),
+              IconButton(tooltip: 'Move right', onPressed: c.advanceZoomBox, icon: Icon(AppIcons.next)),
+              IconButton(
+                  tooltip: 'Smaller box (more zoom)',
+                  onPressed: () => c.scaleZoomBox(0.8),
+                  icon: Icon(AppIcons.zoomWindow)),
+              IconButton(
+                  tooltip: 'Bigger box (less zoom)',
+                  onPressed: () => c.scaleZoomBox(1.25),
+                  icon: Icon(AppIcons.fitWidth)),
+              IconButton(tooltip: 'Close zoom writing', onPressed: c.toggleZoomWindow, icon: Icon(AppIcons.close)),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: Container(
+              decoration: BoxDecoration(
+                  border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2), borderRadius: BorderRadius.circular(6)),
+              clipBehavior: Clip.antiAlias,
+              child: ZoomWindow(c: c, assetsDir: assetsDir),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+class _ToolButton extends StatelessWidget {
+  const _ToolButton({
+    required this.kind,
+    this.ink,
+    required this.tip,
+    required this.selected,
+    required this.onTap,
+    this.small = false,
+    this.badge,
+  });
+  final GlyphKind kind;
+  final Color? ink;
+  final bool small;
+
+  /// Pen width shown as a dot on saved pens.
+  final double? badge;
+  final String tip;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          width: small ? 38 : 44,
+          height: 40,
+          margin: const EdgeInsets.symmetric(horizontal: 1),
+          decoration: BoxDecoration(
+            color: selected ? scheme.primaryContainer : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          alignment: Alignment.center,
+          child: Stack(alignment: Alignment.center, children: [
+            ToolGlyph(kind,
+                ink: ink, size: small ? 22 : 26, line: selected ? scheme.onPrimaryContainer : context.pal.body),
+            if (badge != null)
+              Positioned(
+                right: 3,
+                bottom: 3,
+                child: Container(
+                  width: (badge! / (kind == GlyphKind.highlighter ? 4 : 1.2)).clamp(3, 8).toDouble(),
+                  height: (badge! / (kind == GlyphKind.highlighter ? 4 : 1.2)).clamp(3, 8).toDouble(),
+                  decoration:
+                      BoxDecoration(color: ink, shape: BoxShape.circle, border: Border.all(color: Colors.white)),
+                ),
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// What the lasso's "More" menu can do, wired up by the notebook screen.
+class SelectionActions {
+  const SelectionActions({required this.link, required this.toText, required this.snip, required this.lookUp});
+  final VoidCallback link, toText, snip, lookUp;
+}
+
+PopupMenuItem<String> _menu(String v, IconData icon, String label) => PopupMenuItem(
+    value: v, child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]));
+
+class _Toolbar extends StatelessWidget {
+  const _Toolbar({required this.c, this.onCollapse, this.onDrag, this.onDragEnd, this.actions});
+  final NotebookController c;
+  final VoidCallback? onCollapse;
+  final GestureDragUpdateCallback? onDrag;
+  final GestureDragEndCallback? onDragEnd;
+  final SelectionActions? actions;
+  VoidCallback? get onLink => actions?.link;
+
+  static const _tapeColors = [0xFFFFC94D, 0xFF8FD3FF, 0xFFFF9EBB, 0xFFA8E6A1, 0xFFB39DDB, 0xFFFFAB91];
+
+  Future<void> _moveTo(BuildContext context) async {
+    final i = await pickPage(context, c.notebook, title: 'Move selection to…', exclude: c.pageIndex);
+    if (i != null) c.moveSelectionToPage(i);
+  }
+
+  Future<void> _pick(BuildContext context, int current) async {
+    final v = await showColorPicker(context,
+        initial: current, title: c.tool == Tool.highlighter ? 'Highlighter colour' : 'Pen colour');
+    if (v != null) c.addCustomColor(v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final hl = c.tool == Tool.highlighter;
+    final colors = hl ? [...kHighlighterPalette, ...c.customHighlighterColors] : [...kPalette, ...c.customColors];
+    final current = hl ? c.highlighterColor : c.penColor;
+    final widths = hl ? const [14.0, 22.0, 32.0] : const [2.0, 3.0, 5.0, 8.0];
+    final width = hl ? c.highlighterWidth : c.penWidth;
+    final inkTool = c.tool == Tool.pen || c.tool == Tool.highlighter || c.tool == Tool.text || c.tool == Tool.lasso;
+    final hasSel = c.selection.isNotEmpty;
+
+    Widget sep() => const _Sep();
+    Widget action(IconData icon, String tip, VoidCallback? onTap) =>
+        IconButton(tooltip: tip, onPressed: onTap, visualDensity: VisualDensity.compact, icon: Icon(icon, size: 20));
+
+    final items = <Widget>[
+          if (onDrag != null)
+            Tooltip(
+              message: 'Drag to move',
+              child: GestureDetector(
+                onPanUpdate: onDrag,
+                onPanEnd: onDragEnd,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                    child: Icon(AppIcons.dragGrip, color: context.pal.faint),
+                  ),
+                ),
+              ),
+            ),
+          _ToolButton(
+              kind: GlyphKind.pen,
+              ink: Color(c.penColor),
+              tip: 'Pen',
+              selected: c.tool == Tool.pen,
+              onTap: () => c.setTool(Tool.pen)),
+          _ToolButton(
+              kind: GlyphKind.highlighter,
+              ink: Color(c.highlighterColor),
+              tip: 'Highlighter',
+              selected: hl,
+              onTap: () => c.setTool(Tool.highlighter)),
+          _ToolButton(
+              kind: GlyphKind.eraser,
+              tip: 'Eraser',
+              selected: c.tool == Tool.eraser,
+              onTap: () => c.setTool(Tool.eraser)),
+          _ToolButton(
+              kind: GlyphKind.lasso,
+              tip: 'Lasso select',
+              selected: c.tool == Tool.lasso,
+              onTap: () => c.setTool(Tool.lasso)),
+          _ToolButton(
+              kind: GlyphKind.text, tip: 'Type text', selected: c.tool == Tool.text, onTap: () => c.setTool(Tool.text)),
+          _ToolButton(
+              kind: GlyphKind.tape,
+              ink: Color(c.tapeColor),
+              tip: 'Revision tape',
+              selected: c.tool == Tool.tape,
+              onTap: () => c.setTool(Tool.tape)),
+          _ToolButton(
+              kind: GlyphKind.laser,
+              tip: 'Laser pointer',
+              selected: c.tool == Tool.laser,
+              onTap: () => c.setTool(Tool.laser)),
+          if (c.presets.isNotEmpty) ...[
+            sep(),
+            for (final p in c.presets)
+              GestureDetector(
+                onLongPress: () => c.removePreset(p),
+                child: _ToolButton(
+                  kind: p.highlighter ? GlyphKind.highlighter : GlyphKind.pen,
+                  ink: Color(p.color),
+                  tip: 'Saved pen (hold to remove)',
+                  selected: c.currentPen == p && (c.tool == Tool.pen || c.tool == Tool.highlighter),
+                  onTap: () => c.usePreset(p),
+                  small: true,
+                  badge: p.width,
+                ),
+              ),
+          ],
+          if (hasSel) ...[
+            sep(),
+            Text('${c.selection.length} selected', style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(width: 4),
+            action(AppIcons.copy, 'Copy', c.copySelection),
+            action(AppIcons.cut, 'Cut', c.cutSelection),
+            action(AppIcons.duplicate, 'Duplicate', c.duplicateSelection),
+            action(AppIcons.delete, 'Delete selection', c.deleteSelection),
+            PopupMenuButton<String>(
+              tooltip: 'More for selection',
+              icon: Icon(AppIcons.more, size: 20),
+              onSelected: (v) => switch (v) {
+                'move' => _moveTo(context),
+                'link' => onLink?.call(),
+                'text' => actions?.toText(),
+                'snip' => actions?.snip(),
+                'look' => actions?.lookUp(),
+                _ => null,
+              },
+              itemBuilder: (_) => [
+                _menu('text', AppIcons.toText, 'Convert handwriting to text'),
+                _menu('look', AppIcons.translate, 'Translate or look up'),
+                _menu('snip', AppIcons.snip, 'Snip as picture'),
+                _menu('move', AppIcons.moveTo, 'Move to page…'),
+                if (onLink != null) _menu('link', AppIcons.link, 'Link to a page…'),
+              ],
+            ),
+            action(AppIcons.close, 'Clear selection', c.clearSelection),
+          ],
+          const _RowBreak(),
+          if (c.tool == Tool.tape) ...[
+            sep(),
+            for (final col in _tapeColors)
+              GestureDetector(
+                onTap: () => c.setTapeColor(col),
+                child: Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  width: 30,
+                  height: 30,
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: col == c.tapeColor ? scheme.primary : Colors.transparent, width: 2),
+                  ),
+                  child: DecoratedBox(decoration: BoxDecoration(color: Color(col), shape: BoxShape.circle)),
+                ),
+              ),
+            sep(),
+            PopupMenuButton<String>(
+              tooltip: 'Tape type',
+              initialValue: c.tapePattern ?? 'revision',
+              onSelected: (v) => c.setTapePattern(v == 'revision' ? null : v),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'revision', child: Text('Revision tape (hides answers)')),
+                PopupMenuDivider(),
+                PopupMenuItem(value: 'stripes', child: Text('Washi: stripes')),
+                PopupMenuItem(value: 'dots', child: Text('Washi: dots')),
+                PopupMenuItem(value: 'grid', child: Text('Washi: grid')),
+                PopupMenuItem(value: 'hearts', child: Text('Washi: hearts')),
+                PopupMenuItem(value: 'plain', child: Text('Washi: plain')),
+              ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: Text(c.tapePattern == null ? 'Revision' : 'Washi: ${c.tapePattern}',
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            ),
+            if (c.tapePattern == null)
+            TextButton.icon(
+                onPressed: () => c.setAllTapes(true),
+                icon: Icon(AppIcons.reveal, size: 18),
+                label: const Text('Show all')),
+            if (c.tapePattern == null)
+            TextButton.icon(
+                onPressed: () => c.setAllTapes(false),
+                icon: Icon(AppIcons.hide, size: 18),
+                label: const Text('Hide all')),
+          ],
+          if (inkTool && !(c.tool == Tool.lasso && !hasSel)) ...[
+            sep(),
+            for (final col in colors)
+              GestureDetector(
+                onTap: () => c.setColor(col),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  width: 30,
+                  height: 30,
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: col == current ? scheme.primary : Colors.transparent, width: 2),
+                  ),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(col | 0xFF000000).withValues(alpha: hl ? 0.55 : 1),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+              ),
+            Tooltip(
+              message: 'More colours',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () => _pick(context, current),
+                child: Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  width: 26,
+                  height: 26,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: SweepGradient(colors: [
+                      Color(0xFFFF3B30),
+                      Color(0xFFFFCC00),
+                      Color(0xFF34C759),
+                      Color(0xFF00C7FF),
+                      Color(0xFF5856D6),
+                      Color(0xFFFF2D92),
+                      Color(0xFFFF3B30),
+                    ]),
+                  ),
+                  child: Center(child: Icon(AppIcons.add, size: 14, color: Colors.white)),
+                ),
+              ),
+            ),
+          ],
+          if ((c.tool == Tool.pen || hl) && !hasSel) ...[
+            sep(),
+            for (final w in widths)
+              InkWell(
+                onTap: () => c.setWidth(w),
+                customBorder: const CircleBorder(),
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  alignment: Alignment.center,
+                  decoration: w == width ? BoxDecoration(color: scheme.primaryContainer, shape: BoxShape.circle) : null,
+                  child: Container(
+                    width: (hl ? w / 2.4 : w * 1.5).clamp(3, 16).toDouble(),
+                    height: (hl ? w / 2.4 : w * 1.5).clamp(3, 16).toDouble(),
+                    decoration: BoxDecoration(
+                      color: w == width ? scheme.onPrimaryContainer : context.pal.body,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+              ),
+            if (!hasSel)
+              action(c.presets.contains(c.currentPen) ? AppIcons.bookmarked : AppIcons.bookmark, 'Save this pen',
+                  c.savePreset),
+          ],
+          if (c.tool == Tool.pen || (hasSel && c.tool == Tool.lasso)) ...[
+            sep(),
+            for (final (st, icon, tip) in [
+              (StrokeTool.pen, AppIcons.ballpoint, 'Ballpoint pen'),
+              (StrokeTool.fountain, AppIcons.fountain, 'Fountain pen'),
+              (StrokeTool.pencil, AppIcons.pencil, 'Pencil'),
+            ])
+              IconButton(
+                tooltip: hasSel ? 'Make selection: $tip' : tip,
+                isSelected: !hasSel && c.penStyle == st,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => c.setPenStyle(st),
+                icon: Icon(icon, size: 20),
+              ),
+          ],
+          if (hasSel) ...[
+            action(AppIcons.minus, 'Thinner', () => c.scaleSelectionWidth(0.75)),
+            action(AppIcons.add, 'Thicker', () => c.scaleSelectionWidth(1.33)),
+          ],
+          if (c.tool == Tool.pen) ...[
+            IconButton(
+              tooltip: const ['Smoothing: off', 'Smoothing: light', 'Smoothing: strong'][c.smoothing],
+              isSelected: c.smoothing > 0,
+              visualDensity: VisualDensity.compact,
+              onPressed: c.cycleSmoothing,
+              icon: Badge(
+                isLabelVisible: c.smoothing == 2,
+                label: const Text('2'),
+                child: Icon(AppIcons.smoothing, size: 20),
+              ),
+            ),
+            IconButton(
+              tooltip: c.shapeSnap ? 'Shapes: hold the pen to snap (on)' : 'Shapes: off',
+              isSelected: c.shapeSnap,
+              visualDensity: VisualDensity.compact,
+              onPressed: c.toggleShapeSnap,
+              icon: Icon(AppIcons.shapes, size: 20),
+            ),
+            IconButton(
+              tooltip: 'Ruler',
+              isSelected: c.rulerOn,
+              visualDensity: VisualDensity.compact,
+              onPressed: c.toggleRuler,
+              icon: Icon(AppIcons.ruler, size: 20),
+            ),
+          ],
+          if (c.tool == Tool.lasso && !hasSel && c.clipboard != null) ...[
+            sep(),
+            TextButton.icon(onPressed: c.paste, icon: Icon(AppIcons.paste, size: 18), label: const Text('Paste')),
+          ],
+          if (c.canFormatText) ...[
+            sep(),
+            action(AppIcons.minus, 'Smaller text', () => c.formatText(sizeBy: -2)),
+            Text('${(c.editingText ?? c.page.texts.firstWhere((t) => c.selection.contains(t.id))).fontSize.round()}',
+                style: const TextStyle(fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()])),
+            action(AppIcons.add, 'Bigger text', () => c.formatText(sizeBy: 2)),
+            IconButton(
+                tooltip: 'Bold',
+                isSelected: (c.editingText?.bold ?? false),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => c.formatText(toggleBold: true),
+                icon: Icon(AppIcons.bold, size: 20)),
+            IconButton(
+                tooltip: 'Bullet points',
+                isSelected: (c.editingText?.bullets ?? false),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => c.formatText(toggleBullets: true),
+                icon: Icon(AppIcons.bullets, size: 20)),
+            action(AppIcons.rotate, 'Rotate 15°', () => c.formatText(rotateBy: 15)),
+          ],
+          if (onCollapse != null) ...[
+            sep(),
+            IconButton(
+              tooltip: 'Collapse toolbar',
+              onPressed: onCollapse,
+              icon: Icon(AppIcons.collapse, size: 20),
+            ),
+          ],
+    ];
+    return LayoutBuilder(builder: (context, box) {
+      Widget row(List<Widget> ws) => SingleChildScrollView(
+          scrollDirection: Axis.horizontal, child: Row(mainAxisSize: MainAxisSize.min, children: ws));
+      final cut = items.indexWhere((w) => w is _RowBreak);
+      // Portrait tablets (a Lenovo Tab is 800 wide standing up): two rows, so
+      // nothing hides off the edge. Wide screens: one row.
+      if (box.maxWidth >= 1000 || cut < 0) {
+        return FloatingBar(child: row([for (final w in items) if (w is! _RowBreak) w]));
+      }
+      var second = items.sublist(cut + 1);
+      if (second.isNotEmpty && second.first is _Sep) second = second.sublist(1);
+      return FloatingBar(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          row(items.sublist(0, cut)),
+          if (second.isNotEmpty) row(second),
+        ]),
+      );
+    });
+  }
+}
+
+class _Sep extends StatelessWidget {
+  const _Sep();
+  @override
+  Widget build(BuildContext context) =>
+      Container(width: 1, height: 26, margin: const EdgeInsets.symmetric(horizontal: 8), color: context.pal.border);
+}
+
+class _RowBreak extends StatelessWidget {
+  const _RowBreak();
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+/// The pen toolbar, floating over the page. It can be dragged anywhere and
+/// collapsed into a small ball holding just the pen and eraser; both the
+/// state and the position are remembered.
+class _FloatingTools extends StatefulWidget {
+  const _FloatingTools({required this.c, required this.store, this.actions});
+  final NotebookController c;
+  final LocalStore store;
+  final SelectionActions? actions;
+
+  @override
+  State<_FloatingTools> createState() => _FloatingToolsState();
+}
+
+class _FloatingToolsState extends State<_FloatingTools> {
+  bool _collapsed = false;
+  Offset? _barPos, _ballPos; // top-left, in this widget's coordinates; null = default spot
+  final _barKey = GlobalKey(), _ballKey = GlobalKey();
+  final Map<GlobalKey, Size> _measured = {};
+  Size _area = Size.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.loadPrefs().then((p) {
+      if (!mounted) return;
+      Offset? read(String k) {
+        final v = p[k];
+        return v is List && v.length == 2 ? Offset((v[0] as num).toDouble(), (v[1] as num).toDouble()) : null;
+      }
+
+      setState(() {
+        _collapsed = p['toolsCollapsed'] as bool? ?? false;
+        _barPos = read('toolbarPos');
+        _ballPos = read('toolballPos');
+      });
+    });
+  }
+
+  Future<void> _save() async {
+    final p = await widget.store.loadPrefs();
+    p['toolsCollapsed'] = _collapsed;
+    if (_barPos != null) p['toolbarPos'] = [_barPos!.dx, _barPos!.dy];
+    if (_ballPos != null) p['toolballPos'] = [_ballPos!.dx, _ballPos!.dy];
+    await widget.store.savePrefs(p);
+  }
+
+  Size _sizeOf(GlobalKey k, Size fallback) => (k.currentContext?.findRenderObject() as RenderBox?)?.size ?? fallback;
+
+  Offset _clampPos(Offset p, Size child) => Offset(
+        p.dx.clamp(8.0, math.max(8.0, _area.width - child.width - 8)),
+        p.dy.clamp(8.0, math.max(8.0, _area.height - child.height - 8)),
+      );
+
+  Offset _defaultBar(Size s) => Offset((_area.width - s.width) / 2, 10);
+  Offset _defaultBall(Size s) => Offset(_area.width - s.width - 16, _area.height * 0.32);
+
+  void _dragBar(DragUpdateDetails d) {
+    final s = _sizeOf(_barKey, const Size(600, 48));
+    setState(() => _barPos = _clampPos((_barPos ?? _defaultBar(s)) + d.delta, s));
+  }
+
+  void _dragBall(DragUpdateDetails d) {
+    final s = _sizeOf(_ballKey, const Size(60, 160));
+    setState(() => _ballPos = _clampPos((_ballPos ?? _defaultBall(s)) + d.delta, s));
+  }
+
+  void _toggle() {
+    setState(() => _collapsed = !_collapsed);
+    _save();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.c;
+    return LayoutBuilder(builder: (context, box) {
+      _area = box.biggest;
+      final Widget child;
+      final Offset pos;
+      if (_collapsed) {
+        final s = _sizeOf(_ballKey, const Size(60, 160));
+        pos = _clampPos(_ballPos ?? _defaultBall(s), s);
+        child = _ToolBall(
+          key: _ballKey,
+          c: c,
+          onExpand: _toggle,
+          onDrag: _dragBall,
+          onDragEnd: (_) => _save(),
+        );
+      } else {
+        final s = _sizeOf(_barKey, const Size(600, 48));
+        pos = _clampPos(_barPos ?? _defaultBar(s), s);
+        child = ConstrainedBox(
+          key: _barKey,
+          constraints: BoxConstraints(maxWidth: math.max(200, _area.width - 16)),
+          child:
+              _Toolbar(c: c, onCollapse: _toggle, onDrag: _dragBar, onDragEnd: (_) => _save(), actions: widget.actions),
+        );
+      }
+      // Positions use last frame's measured size; re-run once the real size is known.
+      final key = _collapsed ? _ballKey : _barKey;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final size = _sizeOf(key, Size.zero);
+        if (size != _measured[key]) setState(() => _measured[key] = size);
+      });
+      return Stack(children: [
+        Positioned(
+          left: pos.dx,
+          top: pos.dy,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            transitionBuilder: (w, a) => ScaleTransition(scale: a, child: FadeTransition(opacity: a, child: w)),
+            child: KeyedSubtree(key: ValueKey(_collapsed), child: child),
+          ),
+        ),
+      ]);
+    });
+  }
+}
+
+/// Collapsed toolbar: a small floating capsule with pen and eraser.
+class _ToolBall extends StatelessWidget {
+  const _ToolBall({super.key, required this.c, required this.onExpand, required this.onDrag, required this.onDragEnd});
+  final NotebookController c;
+  final VoidCallback onExpand;
+  final GestureDragUpdateCallback onDrag;
+  final GestureDragEndCallback onDragEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    Widget btn(Tool t, GlyphKind kind, String tip, {Color? ink}) {
+      final sel = c.tool == t;
+      return Tooltip(
+        message: tip,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: () => c.setTool(t),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            width: 46,
+            height: 46,
+            decoration:
+                BoxDecoration(color: sel ? scheme.primaryContainer : Colors.transparent, shape: BoxShape.circle),
+            alignment: Alignment.center,
+            child: ToolGlyph(kind, ink: ink, size: 27, line: sel ? scheme.onPrimaryContainer : context.pal.body),
+          ),
+        ),
+      );
+    }
+
+    return GestureDetector(
+      onPanUpdate: onDrag,
+      onPanEnd: onDragEnd,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: context.pal.panel,
+          borderRadius: BorderRadius.circular(30),
+          border: Border.all(color: context.pal.border),
+          boxShadow: const [
+            BoxShadow(color: Color(0x261F2430), blurRadius: 20, offset: Offset(0, 8)),
+            BoxShadow(color: Color(0x0D1F2430), blurRadius: 3, offset: Offset(0, 1)),
+          ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(5),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            btn(Tool.pen, GlyphKind.pen, 'Pen', ink: Color(c.penColor)),
+            const SizedBox(height: 4),
+            btn(Tool.eraser, GlyphKind.eraser, 'Eraser'),
+            const SizedBox(height: 2),
+            Tooltip(
+              message: 'Expand toolbar',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onExpand,
+                child: SizedBox(
+                  width: 46,
+                  height: 30,
+                  child: Icon(AppIcons.expand, size: 17, color: context.pal.faint),
+                ),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _PageBar extends StatelessWidget {
+  const _PageBar({required this.c, required this.visible});
+  final NotebookController c;
+  final int visible;
+
+  @override
+  Widget build(BuildContext context) {
+    final n = c.notebook.pages.length;
+    final v = visible.clamp(0, n - 1);
+    return FloatingBar(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        IconButton(tooltip: 'Fit width', onPressed: () => c.onFitWidth?.call(), icon: Icon(AppIcons.fitWidth)),
+        IconButton(
+          tooltip: 'Previous page',
+          onPressed: v > 0 ? () => c.goToPage(v - 1) : null,
+          icon: Icon(AppIcons.pageUp),
+        ),
+        Text('Page ${v + 1} of $n',
+            style: const TextStyle(fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()])),
+        IconButton(
+          tooltip: 'Next page',
+          onPressed: v < n - 1 ? () => c.goToPage(v + 1) : null,
+          icon: Icon(AppIcons.pageDown),
+        ),
+        if (n > 2)
+          SizedBox(
+            width: 200,
+            child: Slider(
+              value: v.toDouble(),
+              max: (n - 1).toDouble(),
+              divisions: n - 1,
+              label: 'Page ${v + 1}',
+              onChanged: (x) => c.goToPage(x.round()),
+            ),
+          ),
+        Container(
+            width: 1, height: 26, margin: const EdgeInsets.symmetric(horizontal: 6), color: context.pal.border),
+        TextButton.icon(
+            onPressed: () => c.extendPage(), icon: Icon(AppIcons.moreSpace), label: const Text('More space')),
+        FilledButton.tonalIcon(
+          onPressed: c.addPage,
+          icon: Icon(AppIcons.add),
+          label: const Text('New page'),
+        ),
+        const SizedBox(width: 4),
+      ]),
+    );
+  }
+}
+
+class _InsertMenu extends StatelessWidget {
+  const _InsertMenu({required this.onSelected});
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: 'Add pages, stickers and pictures',
+      icon: Icon(AppIcons.insert),
+      onSelected: onSelected,
+      itemBuilder: (_) => [
+        PopupMenuItem(
+            value: 'layout',
+            child: ListTile(leading: Icon(AppIcons.layout), title: const Text('New page with layout…'))),
+        const PopupMenuDivider(),
+        PopupMenuItem(value: 'pdf', child: ListTile(leading: Icon(AppIcons.pdf), title: const Text('PDF pages'))),
+        PopupMenuItem(
+            value: 'camera',
+            child: ListTile(leading: Icon(AppIcons.camera), title: const Text('Photo of a worksheet'))),
+        PopupMenuItem(
+            value: 'scan',
+            child: ListTile(leading: Icon(AppIcons.scan), title: const Text('Scan document (crops and straightens)'))),
+        PopupMenuItem(
+            value: 'gallery', child: ListTile(leading: Icon(AppIcons.photo), title: const Text('Page from a picture'))),
+        PopupMenuItem(
+            value: 'template',
+            child: ListTile(leading: Icon(AppIcons.template), title: const Text('Page from my templates…'))),
+        PopupMenuItem(
+            value: 'space',
+            child: ListTile(leading: Icon(AppIcons.minus), title: const Text('Room to write here (pushes the rest down)'))),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+            value: 'sticker',
+            child: ListTile(leading: Icon(AppIcons.sticker), title: const Text('Sticker on this page'))),
+        PopupMenuItem(
+            value: 'picture',
+            child: ListTile(leading: Icon(AppIcons.photo), title: const Text('Picture on this page'))),
+      ],
+    );
+  }
+}
+
+class _PageMenu extends StatelessWidget {
+  const _PageMenu({required this.c, required this.onMore, this.compact = false, this.audioOpen = false});
+  final NotebookController c;
+  final ValueChanged<String> onMore;
+  final bool compact, audioOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final i = c.pageIndex, n = c.notebook.pages.length;
+    return PopupMenuButton<String>(
+      tooltip: 'More',
+      onSelected: (v) async {
+        if (v.startsWith('more:')) {
+          onMore(v.substring(5));
+        } else if (v == 'title') {
+          final t = await askText(context, title: 'Page title', initial: c.page.title, hint: 'Shown in the outline');
+          if (t != null) c.setPageTitle(i, t);
+        } else if (v == 'bookmark') {
+          c.toggleBookmark(i);
+        } else if (v == 'layout') {
+          final p = await showLayoutPicker(context,
+              title: 'Layout for page ${i + 1}', current: c.page.paper, paperColor: c.page.paperColor);
+          if (p != null) c.setPaper(p);
+        } else if (v.startsWith('color:')) {
+          c.setPaperColor(int.parse(v.substring(6)));
+        } else if (v == 'up') {
+          c.movePage(i, i - 1);
+          c.goToPage(i - 1);
+        } else if (v == 'down') {
+          c.movePage(i, i + 1);
+          c.goToPage(i + 1);
+        } else if (v == 'delete') {
+          final ok = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: Text('Delete page ${i + 1}?'),
+              content: const Text('You can undo this.'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+              ],
+            ),
+          );
+          if (ok == true) c.deletePage();
+        }
+      },
+      itemBuilder: (_) => [
+        if (compact) ...[
+          const PopupMenuItem(value: 'more:export', child: Text('Export or share PDF…')),
+          PopupMenuItem(value: 'more:audio', child: Text(audioOpen ? 'Hide audio' : 'Record audio')),
+        ],
+        CheckedPopupMenuItem(value: 'more:zoom', checked: c.zoomBox != null, child: const Text('Zoom writing window')),
+        CheckedPopupMenuItem(value: 'more:ruler', checked: c.rulerOn, child: const Text('Ruler')),
+        CheckedPopupMenuItem(
+            value: 'more:shapes', checked: c.shapeSnap, child: const Text('Snap shapes (hold the pen)')),
+        if (!compact) const PopupMenuItem(value: 'more:split', child: Text('Open another notebook side by side…')),
+        const PopupMenuDivider(),
+        for (final (m, label) in const [
+          (ViewMode.scroll, 'View: scroll'),
+          (ViewMode.twoUp, 'View: two pages side by side'),
+          (ViewMode.book, 'View: book (swipe to turn pages)'),
+        ])
+          CheckedPopupMenuItem(value: 'more:view:${m.name}', checked: c.viewMode == m, child: Text(label)),
+        const PopupMenuItem(value: 'more:grid', child: Text('All pages at a glance…')),
+        const PopupMenuDivider(),
+        PopupMenuItem(enabled: false, child: Text('Page ${i + 1}')),
+        PopupMenuItem(value: 'bookmark', child: Text(c.page.bookmarked ? 'Remove bookmark' : 'Bookmark this page')),
+        PopupMenuItem(
+            value: 'title', child: Text(c.page.title == null ? 'Add page title (outline)…' : 'Rename page title…')),
+        const PopupMenuItem(value: 'layout', child: Text('Change layout…')),
+        const PopupMenuDivider(),
+        for (final (col, name) in const [
+          (0xFFFFFFFF, 'White'),
+          (0xFFFBF6E9, 'Cream'),
+          (0xFFF1F4F8, 'Cool gray'),
+          (0xFFEFF6EC, 'Soft green'),
+          (0xFF23262D, 'Charcoal'),
+          (0xFF1C2A3A, 'Navy'),
+        ])
+          CheckedPopupMenuItem(value: 'color:$col', checked: c.page.paperColor == col, child: Text('$name paper')),
+        const PopupMenuDivider(),
+        PopupMenuItem(value: 'up', enabled: i > 0, child: const Text('Move page up')),
+        PopupMenuItem(value: 'down', enabled: i < n - 1, child: const Text('Move page down')),
+        const PopupMenuItem(value: 'delete', child: Text('Delete page')),
+      ],
+    );
+  }
+}
+
+/// Pomodoro timer card with today's and total study time for this notebook.
+class _TimerCard extends StatelessWidget {
+  const _TimerCard({required this.t, required this.onClose});
+  final StudyTimer t;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ListenableBuilder(
+      listenable: t,
+      builder: (context, _) {
+        final total = (t.onBreak ? t.breakMinutes : t.focusMinutes) * 60;
+        return SizedBox(
+          width: 260,
+          child: FloatingBar(
+            padding: const EdgeInsets.fromLTRB(18, 12, 8, 16),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Text(t.onBreak ? 'BREAK' : 'FOCUS',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.4,
+                        color: t.onBreak ? context.pal.success : scheme.primary)),
+                const Spacer(),
+                IconButton(tooltip: 'Close timer', onPressed: onClose, icon: Icon(AppIcons.close, size: 18)),
+              ]),
+              Row(children: [
+                SizedBox(
+                  width: 74,
+                  height: 74,
+                  child: Stack(alignment: Alignment.center, children: [
+                    SizedBox.expand(
+                      child: CircularProgressIndicator(
+                        value: 1 - t.remaining / total,
+                        strokeWidth: 6,
+                        backgroundColor: context.pal.border,
+                        color: t.onBreak ? context.pal.success : scheme.primary,
+                      ),
+                    ),
+                    Text(t.label,
+                        style: const TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.w800, fontFeatures: [FontFeature.tabularFigures()])),
+                  ]),
+                ),
+                const SizedBox(width: 16),
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Today ${StudyTimer.hours(t.todayMinutes)}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 2),
+                  Text('In total ${StudyTimer.hours(t.totalMinutes)}', style: TextStyle(color: context.pal.muted)),
+                  const SizedBox(height: 2),
+                  Text('${t.sessionsDone} blocks done', style: TextStyle(color: context.pal.muted, fontSize: 12.5)),
+                ]),
+              ]),
+              const SizedBox(height: 12),
+              Row(children: [
+                FilledButton.icon(
+                  onPressed: t.running ? t.pause : t.start,
+                  icon: Icon(t.running ? AppIcons.pause : AppIcons.play, size: 18),
+                  label: Text(t.running ? 'Pause' : 'Start'),
+                ),
+                const SizedBox(width: 8),
+                TextButton(onPressed: t.reset, child: const Text('Reset')),
+                const Spacer(),
+                PopupMenuButton<int>(
+                  tooltip: 'Focus length',
+                  initialValue: t.focusMinutes,
+                  onSelected: t.setFocus,
+                  itemBuilder: (_) => [for (final m in const [15, 25, 45, 50]) PopupMenuItem(value: m, child: Text('$m min'))],
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Text('${t.focusMinutes}m', style: TextStyle(color: context.pal.muted, fontWeight: FontWeight.w700)),
+                  ),
+                ),
+              ]),
+            ]),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Every page of the notebook as a grid of thumbnails. Tap one to go there.
+class PageGridScreen extends StatelessWidget {
+  const PageGridScreen({super.key, required this.c, required this.assetsDir});
+  final NotebookController c;
+  final String assetsDir;
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = c.notebook.pages;
+    return Scaffold(
+      backgroundColor: context.pal.desk,
+      appBar: AppBar(backgroundColor: context.pal.desk, title: Text('${c.notebook.title} · ${pages.length} pages')),
+      body: LayoutBuilder(builder: (context, box) {
+        final cols = (box.maxWidth / 220).floor().clamp(2, 8);
+        final w = (box.maxWidth - 32 - (cols - 1) * 20) / cols;
+        return GridView.builder(
+          padding: const EdgeInsets.all(16),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cols, crossAxisSpacing: 20, mainAxisSpacing: 20, childAspectRatio: w / (w * 1.414 + 34)),
+          itemCount: pages.length,
+          itemBuilder: (context, i) => FadeIn(
+            delay: Duration(milliseconds: 20 * i.clamp(0, 16)),
+            child: Pressable(
+              child: GestureDetector(
+                onTap: () => Navigator.pop(context, i),
+                child: Column(children: [
+                  Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                          color: i == c.pageIndex ? Theme.of(context).colorScheme.primary : context.pal.border,
+                          width: i == c.pageIndex ? 3 : 1),
+                      boxShadow: context.pal.shadowFor(4),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: PagePreview(page: pages[i], c: c, assetsDir: assetsDir, width: w - 6),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(pages[i].title ?? 'Page ${i + 1}',
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                ]),
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+}
+
+/// Whiteboard minimap: the whole board small, with the visible area marked.
+/// Tap or drag on it to move around.
+class _Minimap extends StatelessWidget {
+  const _Minimap({required this.c, required this.assetsDir});
+  final NotebookController c;
+  final String assetsDir;
+
+  @override
+  Widget build(BuildContext context) {
+    final page = c.page;
+    const w = 200.0;
+    final k = w / page.width;
+    void go(Offset local) => c.centerOn(local / k);
+    return FloatingBar(
+      padding: const EdgeInsets.all(6),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: GestureDetector(
+          onTapDown: (d) => go(d.localPosition),
+          onPanUpdate: (d) => go(d.localPosition),
+          child: Stack(children: [
+            PagePreview(page: page, c: c, assetsDir: assetsDir, width: w),
+            Positioned.fill(
+              child: ValueListenableBuilder<Rect?>(
+                valueListenable: c.viewRect,
+                builder: (context, r, _) => CustomPaint(
+                    painter: _ViewRectPainter(r == null ? null : Rect.fromLTRB(r.left * k, r.top * k, r.right * k, r.bottom * k),
+                        Theme.of(context).colorScheme.primary)),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _ViewRectPainter extends CustomPainter {
+  _ViewRectPainter(this.r, this.color);
+  final Rect? r;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final v = r;
+    if (v == null) return;
+    final rr = RRect.fromRectAndRadius(v.intersect(Offset.zero & size), const Radius.circular(4));
+    canvas.drawRRect(rr, Paint()..color = color.withValues(alpha: 0.12));
+    canvas.drawRRect(
+        rr,
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2);
+  }
+
+  @override
+  bool shouldRepaint(_ViewRectPainter old) => old.r != r;
+}

@@ -1,0 +1,1437 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../data/local_store.dart';
+import '../import/importer.dart';
+import '../models/models.dart';
+import '../services/app_version.dart';
+import '../services/language.dart';
+import '../services/launch_actions.dart';
+import '../theme.dart';
+import '../widgets/app_icons.dart';
+import '../widgets/designs.dart';
+import 'backup_sheet.dart';
+import 'design_sheet.dart';
+import 'lock.dart';
+import 'notebook_screen.dart';
+
+/// What the main area shows.
+sealed class _View {
+  const _View();
+}
+
+class _All extends _View {
+  const _All();
+}
+
+class _Favorites extends _View {
+  const _Favorites();
+}
+
+class _Recent extends _View {
+  const _Recent();
+}
+
+class _InFolder extends _View {
+  const _InFolder(this.id);
+  final String id;
+}
+
+class _Trash extends _View {
+  const _Trash();
+}
+
+class _Tagged extends _View {
+  const _Tagged(this.tag);
+  final String tag;
+}
+
+/// A steady colour for each tag name.
+Color tagColor(String tag) {
+  const colors = [0xFFE5484D, 0xFFF76B15, 0xFFFFB224, 0xFF30A46C, 0xFF12A594, 0xFF0090FF, 0xFF6E56CF, 0xFFD6409F];
+  var h = 0;
+  for (final c in tag.codeUnits) {
+    h = (h * 31 + c) & 0x7fffffff;
+  }
+  return Color(colors[h % colors.length]);
+}
+
+/// "Exam in 12 days", "Exam tomorrow"…, or null when there is no upcoming exam.
+String? examCountdown(DateTime? exam, {DateTime? now}) {
+  if (exam == null) return null;
+  final t = now ?? DateTime.now();
+  final days = DateTime(exam.year, exam.month, exam.day).difference(DateTime(t.year, t.month, t.day)).inDays;
+  if (days < 0) return null;
+  return switch (days) { 0 => 'Exam today', 1 => 'Exam tomorrow', _ => 'Exam in $days days' };
+}
+
+const List<int> kFolderColors = [0xFF90A4AE, 0xFF64B5F6, 0xFF81C784, 0xFFFFB74D, 0xFFE57373, 0xFFBA68C8];
+
+/// The organization space: folders (nested), notebooks with covers,
+/// favorites, recents, search, and PDF import.
+class LibraryScreen extends StatefulWidget {
+  const LibraryScreen({super.key, required this.store});
+  final LocalStore store;
+
+  @override
+  State<LibraryScreen> createState() => _LibraryScreenState();
+}
+
+class _LibraryScreenState extends State<LibraryScreen> {
+  LocalStore get store => widget.store;
+  List<Folder> _folders = [];
+  List<NotebookMeta>? _notebooks;
+  _View _view = const _All();
+  String _query = '';
+  final _search = TextEditingController();
+
+  StreamSubscription<LaunchAction>? _launches;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+    _launches = LaunchActions.instance.stream.listen(_onLaunch);
+    LaunchActions.instance.takePending().then((a) {
+      if (a != null) _onLaunch(a);
+    });
+  }
+
+  @override
+  void dispose() {
+    _launches?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
+  /// The Quick note widget, or a PDF shared/opened from another app.
+  Future<void> _onLaunch(LaunchAction a) async {
+    if (!mounted) return;
+    switch (a) {
+      case QuickNote():
+        await _quickNote();
+      case IncomingPdf(:final path):
+        final name = path.split('/').last;
+        await _importPdfFrom(path, name.toLowerCase().endsWith('.pdf') ? name.substring(0, name.length - 4) : name,
+            folderId: await _inboxFolder());
+    }
+  }
+
+  /// PDFs sent to the tablet land in an "Inbox" folder.
+  Future<String> _inboxFolder() async {
+    final folders = await store.loadFolders();
+    final existing = folders.where((f) => f.name == 'Inbox' && f.parentId == null).firstOrNull;
+    if (existing != null) return existing.id;
+    final inbox = Folder(name: 'Inbox', color: 0xFF0090FF);
+    await store.saveFolders([...folders, inbox]);
+    return inbox.id;
+  }
+
+  /// Opens a new page at the end of the "Quick notes" notebook (made the first time).
+  Future<void> _quickNote() async {
+    final all = await store.listNotebooks();
+    final meta = all.where((m) => m.title == 'Quick notes' && m.deletedAt == null).firstOrNull;
+    Notebook nb;
+    if (meta == null) {
+      nb = Notebook(title: 'Quick notes', design: NotebookDesign(coverColor: 0xFFFFB300, paper: PaperStyle.lined));
+    } else {
+      nb = (await store.loadNotebook(meta.id))!;
+      nb.pages.add(nb.design.newPage());
+    }
+    await store.save(nb);
+    if (!mounted) return;
+    await _openNotebook(nb, pageId: nb.pages.last.id);
+  }
+
+  Future<void> _reload() async {
+    final folders = await store.loadFolders();
+    final list = await store.listNotebooks();
+    await store.emptyOldTrash(list);
+    if (!mounted) return;
+    setState(() {
+      _folders = folders;
+      _notebooks = list;
+      if (_view case _InFolder(:final id) when !folders.any((f) => f.id == id)) _view = const _All();
+    });
+  }
+
+  String? get _currentFolderId => switch (_view) { _InFolder(:final id) => id, _ => null };
+  Folder? _folder(String? id) => id == null ? null : _folders.where((f) => f.id == id).firstOrNull;
+  List<Folder> _children(String? parentId) =>
+      _folders.where((f) => f.parentId == parentId).toList()..sort((a, b) => a.name.compareTo(b.name));
+
+  // ---- dialogs -------------------------------------------------------------
+
+  Future<String?> _askText(String title, {String initial = '', String hint = ''}) {
+    final ctl = TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: ctl,
+          autofocus: true,
+          decoration: InputDecoration(hintText: hint),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('Save')),
+        ],
+      ),
+    );
+  }
+
+  Future<bool> _confirm(String title, String body, {String yes = 'Delete'}) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(title),
+          content: Text(body),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(yes)),
+          ],
+        ),
+      ) ==
+      true;
+
+  /// Folder chooser. Returns '' for "no folder", null if cancelled.
+  Future<String?> _pickFolder({String? excluding}) {
+    bool blocked(Folder f) {
+      for (Folder? x = f; x != null; x = _folder(x.parentId)) {
+        if (x.id == excluding) return true;
+      }
+      return false;
+    }
+
+    List<Widget> rows(String? parent, int depth) => [
+          for (final f in _children(parent))
+            if (!blocked(f)) ...[
+              ListTile(
+                contentPadding: EdgeInsets.only(left: 16.0 + depth * 20, right: 16),
+                leading: Icon(AppIcons.folder, color: Color(f.color)),
+                title: Text(f.name),
+                onTap: () => Navigator.pop(context, f.id),
+              ),
+              ...rows(f.id, depth + 1),
+            ],
+        ];
+
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(title: const Text('Move to'), children: [
+        ListTile(
+          leading: Icon(AppIcons.home),
+          title: const Text('Library (no folder)'),
+          onTap: () => Navigator.pop(ctx, ''),
+        ),
+        ...rows(null, 0),
+      ]),
+    );
+  }
+
+  // ---- folder actions --------------------------------------------------------
+
+  Future<void> _newFolder() async {
+    final name = (await _askText('New folder', hint: 'e.g. Semester 1, Biology'))?.trim();
+    if (name == null || name.isEmpty) return;
+    final f = Folder(
+      name: name,
+      parentId: _currentFolderId,
+      color: kFolderColors[_folders.length % kFolderColors.length],
+    );
+    _folders.add(f);
+    await store.saveFolders(_folders);
+    setState(() {});
+  }
+
+  Future<void> _folderAction(Folder f, String action) async {
+    switch (action) {
+      case 'rename':
+        final name = (await _askText('Rename folder', initial: f.name))?.trim();
+        if (name == null || name.isEmpty) return;
+        f.name = name;
+      case 'color':
+        final i = kFolderColors.indexOf(f.color);
+        f.color = kFolderColors[(i + 1) % kFolderColors.length];
+      case 'move':
+        final to = await _pickFolder(excluding: f.id);
+        if (to == null) return;
+        f.parentId = to.isEmpty ? null : to;
+      case 'delete':
+        if (!await _confirm('Delete "${f.name}"?',
+            'The folder is removed. Notebooks and folders inside it move up one level; nothing is deleted.')) {
+          return;
+        }
+        for (final child in _folders.where((x) => x.parentId == f.id)) {
+          child.parentId = f.parentId;
+        }
+        for (final nb in _notebooks!.where((n) => n.folderId == f.id)) {
+          nb.folderId = f.parentId;
+          await store.saveMeta(nb);
+        }
+        _folders.remove(f);
+        if (_currentFolderId == f.id) _view = f.parentId == null ? const _All() : _InFolder(f.parentId!);
+    }
+    await store.saveFolders(_folders);
+    await _reload();
+  }
+
+  // ---- notebook actions --------------------------------------------------------
+
+  Future<void> _newNotebook() async {
+    final r = await DesignSheet.show(context);
+    if (r == null) return;
+    final nb = Notebook(title: r.title, design: r.design, folderId: _currentFolderId);
+    await store.save(nb);
+    await _openNotebook(nb);
+  }
+
+  /// A whiteboard: one big dotted page that grows as you write near its edges.
+  Future<void> _newWhiteboard() async {
+    final nb = Notebook(
+      title: 'Whiteboard',
+      folderId: _currentFolderId,
+      whiteboard: true,
+      design: NotebookDesign(paper: PaperStyle.dots, coverColor: 0xFF26A69A, coverPattern: 'grid'),
+      pages: [NotePage(width: 2400, height: 1800, paper: PaperStyle.dots)],
+    );
+    await store.save(nb);
+    await _openNotebook(nb);
+  }
+
+  Future<void> _importPdf() async {
+    final picked = await Importer.pickPdfFile();
+    if (picked == null || !mounted) return;
+    await _importPdfFrom(picked.path, picked.title, folderId: _currentFolderId);
+  }
+
+  Future<void> _importPdfFrom(String path, String title, {String? folderId}) async {
+    if (!mounted) return;
+    final nb = Notebook(
+      title: title,
+      folderId: folderId,
+      design: NotebookDesign(paper: PaperStyle.blank, coverPattern: 'image', coverColor: 0xFF37474F),
+    );
+    final progress = ValueNotifier<(int, int)>((0, 0));
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ProgressDialog(title: 'Importing "$title"', progress: progress),
+    );
+    try {
+      final pages = await Importer(store).renderPdf(nb.id, path, onProgress: (d, t) => progress.value = (d, t));
+      if (pages.isEmpty) throw StateError('No pages found');
+      nb.pages = pages;
+      nb.design.coverImage = pages.first.images.first.file;
+      await store.save(nb);
+      if (!mounted) return;
+      Navigator.of(context).pop(); // progress
+      await _openNotebook(nb);
+    } catch (e) {
+      await store.delete(nb.id);
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Couldn\'t import that PDF ($e).')));
+    }
+  }
+
+  Future<void> _openMeta(NotebookMeta m) async {
+    if (m.deletedAt != null) return _notebookAction(m, 'restore');
+    if (!await unlockNotebook(context, m)) return;
+    final nb = await store.loadNotebook(m.id);
+    if (nb == null || !mounted) return;
+    await _openNotebook(nb);
+  }
+
+  Future<void> _openNotebook(Notebook nb, {String? pageId}) async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => NotebookScreen(notebook: nb, store: store, initialPageId: pageId),
+    ));
+    await _reload();
+  }
+
+  Future<void> _openHit(NotebookMeta m, int page) async {
+    if (!await unlockNotebook(context, m)) return;
+    final nb = await store.loadNotebook(m.id);
+    if (nb == null || !mounted) return;
+    await _openNotebook(nb, pageId: nb.pages[page.clamp(0, nb.pages.length - 1)].id);
+  }
+
+  /// Matches in typed text, page titles and handwriting: (notebook, page, line).
+  List<(NotebookMeta, int, String)> _contentHits(List<NotebookMeta> all) {
+    final out = <(NotebookMeta, int, String)>[];
+    for (final m in all) {
+      if (m.locked) continue; // a locked notebook's words stay private
+      final pages = m.searchText.split('\u0000');
+      for (final (i, text) in pages.indexed) {
+        for (final line in text.split('\n')) {
+          if (line.toLowerCase().contains(_query)) {
+            out.add((m, i, line.trim()));
+            if (out.length > 60) return out;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  Future<void> _backupSheet() async {
+    await showBackupSheet(context, store);
+    await _reload();
+  }
+
+  Future<void> _notebookAction(NotebookMeta m, String action) async {
+    switch (action) {
+      case 'design':
+        final r = await DesignSheet.show(context,
+            title: m.title,
+            design: m.design,
+            isNew: false,
+            coverImageFile: m.design.coverImage == null ? null : store.assetFile(m.id, m.design.coverImage!));
+        if (r == null) return;
+        m
+          ..title = r.title
+          ..design = r.design;
+        await store.saveMeta(m);
+      case 'rename':
+        final t = (await _askText('Rename notebook', initial: m.title))?.trim();
+        if (t == null || t.isEmpty) return;
+        m.title = t;
+        await store.saveMeta(m);
+      case 'favorite':
+        m.favorite = !m.favorite;
+        await store.saveMeta(m);
+      case 'move':
+        final to = await _pickFolder();
+        if (to == null) return;
+        m.folderId = to.isEmpty ? null : to;
+        await store.saveMeta(m);
+      case 'duplicate':
+        await store.duplicate(m.id);
+      case 'delete':
+        await store.trash(m);
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(
+              content: Text('"${m.title}" moved to the trash'),
+              action: SnackBarAction(label: 'Undo', onPressed: () => _notebookAction(m, 'restore')),
+            ));
+        }
+      case 'restore':
+        await store.restore(m);
+      case 'forever':
+        if (!await _confirm('Delete "${m.title}" for good?', 'It can\'t be brought back.')) return;
+        await store.delete(m.id);
+      case 'tags':
+        final all = {for (final n in _notebooks ?? <NotebookMeta>[]) ...n.tags}.toList()..sort();
+        final t = await _editTags(m.tags, all);
+        if (t == null) return;
+        m.tags = t;
+        await store.saveMeta(m);
+      case 'lock':
+        if (m.locked) {
+          if (!await unlockNotebook(context, m)) return;
+          m.lockHash = null;
+        } else {
+          final pin = await askNewPin(context);
+          if (pin == null) return;
+          m.lockHash = hashPin(m.id, pin);
+        }
+        await store.saveMeta(m);
+      case 'exam':
+        final now = DateTime.now();
+        final d = await showDatePicker(
+          context: context,
+          initialDate: m.examDate ?? now.add(const Duration(days: 14)),
+          firstDate: DateTime(now.year, now.month, now.day),
+          lastDate: now.add(const Duration(days: 730)),
+          helpText: 'Exam date for ${m.title}',
+        );
+        if (d == null || !mounted) return;
+        m.examDate = d;
+        await store.saveMeta(m);
+        await _reload();
+        if (!mounted) return;
+        final add = await _confirm('Add it to Google Calendar?',
+            'Opens Google Calendar with an all-day "${m.title} exam" event on ${d.day}/${d.month}/${d.year}, ready to save.',
+            yes: 'Add to Google Calendar');
+        if (add) await addToGoogleCalendar(title: '${m.title} exam', day: d, details: 'Added from Notes');
+        return;
+      case 'noexam':
+        m.examDate = null;
+        await store.saveMeta(m);
+    }
+    await _reload();
+  }
+
+  Future<List<String>?> _editTags(List<String> current, List<String> all) => showDialog<List<String>>(
+        context: context,
+        builder: (_) => _TagDialog(current: current, all: all),
+      );
+
+  // ---- build -------------------------------------------------------------------
+
+  String get _heading => switch (_view) {
+        _All() => 'All notebooks',
+        _Favorites() => 'Favorites',
+        _Recent() => 'Recent',
+        _InFolder(:final id) => _folder(id)?.name ?? 'Folder',
+        _Trash() => 'Trash',
+        _Tagged(:final tag) => '# $tag',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+    final sidebar = _Sidebar(
+      view: _view,
+      folders: _folders,
+      childrenOf: _children,
+      onSelect: (v) {
+        setState(() => _view = v);
+        if (!wide) Navigator.of(context).maybePop();
+      },
+      onNewFolder: _newFolder,
+      onBackup: _backupSheet,
+      onThemeMode: _setThemeMode,
+      tags: {
+        for (final n in (_notebooks ?? <NotebookMeta>[]).where((n) => n.deletedAt == null))
+          for (final t in n.tags) t: 0,
+      }.keys.toList()
+        ..sort(),
+      trashCount: (_notebooks ?? <NotebookMeta>[]).where((n) => n.deletedAt != null).length,
+    );
+    return Scaffold(
+      drawer: wide ? null : Drawer(backgroundColor: context.pal.panel, child: SafeArea(child: sidebar)),
+      appBar: wide ? null : AppBar(title: Text(_heading)),
+      body: Row(children: [
+        if (wide)
+          Container(
+            width: 264,
+            decoration: BoxDecoration(
+              color: context.pal.panel,
+              border: Border(right: BorderSide(color: context.pal.border)),
+            ),
+            child: SafeArea(child: sidebar),
+          ),
+        Expanded(
+          child: SafeArea(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 260),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              child: KeyedSubtree(
+                key: ValueKey(switch (_view) {
+                  _InFolder(:final id) => 'f$id',
+                  _Tagged(:final tag) => 't$tag',
+                  final v => v.runtimeType.toString()
+                }),
+                child: _content(),
+              ),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  Future<void> _setThemeMode(ThemeMode m) async {
+    themeMode.value = m;
+    final prefs = await store.loadPrefs();
+    prefs['themeMode'] = m.name;
+    await store.savePrefs(prefs);
+  }
+
+  String get _greeting {
+    final h = DateTime.now().hour;
+    return h < 5
+        ? 'Up late'
+        : h < 12
+            ? 'Good morning'
+            : h < 18
+                ? 'Good afternoon'
+                : 'Good evening';
+  }
+
+  String _ago(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inMinutes < 1) return 'just now';
+    if (d.inHours < 1) return '${d.inMinutes} min ago';
+    if (d.inDays < 1) return '${d.inHours} h ago';
+    if (d.inDays < 7) return '${d.inDays} d ago';
+    return '${t.day}/${t.month}/${t.year}';
+  }
+
+  Widget _header(int notebookCount) {
+    final text = Theme.of(context).textTheme;
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+    final subtitle = switch (_view) {
+      _All() => '${_notebooks?.where((n) => n.deletedAt == null).length ?? 0} notebooks · ${_folders.length} folders',
+      _Trash() => 'Notebooks here are deleted for good after ${LocalStore.trashDays} days. Tap one to restore it.',
+      _ => '$notebookCount notebook${notebookCount == 1 ? '' : 's'}',
+    };
+    final search = SizedBox(
+      width: wide ? 300 : double.infinity,
+      child: TextField(
+        controller: _search,
+        decoration: InputDecoration(
+          isDense: true,
+          prefixIcon: Icon(AppIcons.search, size: 20),
+          hintText: 'Search notebooks and notes',
+          fillColor: context.pal.panel,
+          contentPadding: const EdgeInsets.symmetric(vertical: 14),
+          border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(28), borderSide: BorderSide(color: context.pal.border)),
+          enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(28), borderSide: BorderSide(color: context.pal.border)),
+          focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(28),
+              borderSide: BorderSide(color: Theme.of(context).colorScheme.primary, width: 2)),
+          suffixIcon: _query.isEmpty
+              ? null
+              : IconButton(
+                  icon: Icon(AppIcons.close, size: 18),
+                  onPressed: () => setState(() {
+                        _search.clear();
+                        _query = '';
+                      })),
+        ),
+        onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+      ),
+    );
+    final actions = Wrap(spacing: 10, runSpacing: 10, children: [
+      OutlinedButton.icon(onPressed: _newFolder, icon: Icon(AppIcons.newFolder), label: const Text('Folder')),
+      OutlinedButton.icon(onPressed: _newWhiteboard, icon: Icon(AppIcons.whiteboard), label: const Text('Whiteboard')),
+      FilledButton.tonalIcon(onPressed: _importPdf, icon: Icon(AppIcons.pdf), label: const Text('Import PDF')),
+      FilledButton.icon(onPressed: _newNotebook, icon: Icon(AppIcons.add), label: const Text('New notebook')),
+    ]);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(32, 30, 32, 4),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (wide && _view is _All && _query.isEmpty) ...[
+                Text(_greeting.toUpperCase(),
+                    style: text.labelSmall?.copyWith(color: Theme.of(context).colorScheme.primary, letterSpacing: 1.4)),
+                const SizedBox(height: 6),
+              ],
+              if (wide) Text(_heading, style: text.headlineLarge?.copyWith(fontSize: 34, height: 1.1)),
+              const SizedBox(height: 6),
+              Text(subtitle, style: text.bodyMedium?.copyWith(color: context.pal.muted)),
+            ]),
+          ),
+          if (wide) search,
+        ]),
+        const SizedBox(height: 20),
+        if (!wide) ...[search, const SizedBox(height: 12)],
+        actions,
+      ]),
+    );
+  }
+
+  Widget _recentRow(List<NotebookMeta> recent) {
+    return SizedBox(
+      height: 112,
+      child: ListView.separated(
+        clipBehavior: Clip.none,
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        scrollDirection: Axis.horizontal,
+        itemCount: recent.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 14),
+        itemBuilder: (_, i) {
+          final m = recent[i];
+          final img = m.design.coverImage;
+          return FadeIn(
+              delay: Duration(milliseconds: 40 * i),
+              child: Pressable(
+                  child: SizedBox(
+                width: 290,
+                child: Card(
+                  margin: EdgeInsets.zero,
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => _openMeta(m),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(children: [
+                        SizedBox(
+                          width: 58,
+                          child: NotebookCover(
+                              design: m.design, title: '', imageFile: img == null ? null : store.assetFile(m.id, img)),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(m.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                                const SizedBox(height: 4),
+                                Text('Edited ${_ago(m.updatedAt)}',
+                                    style: TextStyle(color: context.pal.muted, fontSize: 13)),
+                                Text('${m.pageCount} page${m.pageCount == 1 ? '' : 's'}',
+                                    style: TextStyle(color: context.pal.muted, fontSize: 13)),
+                              ]),
+                        ),
+                        Icon(AppIcons.chevron, size: 16, color: context.pal.faint),
+                      ]),
+                    ),
+                  ),
+                ),
+              )));
+        },
+      ),
+    );
+  }
+
+  Widget _content() {
+    final everything = _notebooks;
+    if (everything == null) return const Center(child: CircularProgressIndicator());
+    final all = everything.where((n) => n.deletedAt == null).toList();
+
+    final searching = _query.isNotEmpty;
+    List<NotebookMeta> books;
+    List<Folder> folders = [];
+    var hits = <(NotebookMeta, int, String)>[];
+    if (searching) {
+      books = all.where((n) => n.title.toLowerCase().contains(_query)).toList();
+      folders = _folders.where((f) => f.name.toLowerCase().contains(_query)).toList();
+      hits = _contentHits(all);
+    } else {
+      switch (_view) {
+        case _All():
+          books = all.where((n) => n.folderId == null || _folder(n.folderId) == null).toList();
+          folders = _children(null);
+        case _Favorites():
+          books = all.where((n) => n.favorite).toList();
+        case _Recent():
+          books = all.take(12).toList();
+        case _InFolder(:final id):
+          books = all.where((n) => n.folderId == id).toList();
+          folders = _children(id);
+        case _Trash():
+          books = everything.where((n) => n.deletedAt != null).toList();
+        case _Tagged(:final tag):
+          books = all.where((n) => n.tags.contains(tag)).toList();
+      }
+    }
+
+    final crumbs = <Widget>[];
+    if (!searching && _view is _InFolder) {
+      final chain = <Folder>[];
+      for (Folder? f = _folder(_currentFolderId); f != null; f = _folder(f.parentId)) {
+        chain.insert(0, f);
+      }
+      crumbs.add(TextButton(onPressed: () => setState(() => _view = const _All()), child: const Text('Library')));
+      for (final f in chain) {
+        crumbs.add(Icon(AppIcons.chevron, size: 14));
+        crumbs.add(TextButton(onPressed: () => setState(() => _view = _InFolder(f.id)), child: Text(f.name)));
+      }
+    }
+
+    if (books.isEmpty && folders.isEmpty && hits.isEmpty) {
+      return Column(children: [
+        _header(0),
+        if (crumbs.isNotEmpty) Padding(padding: const EdgeInsets.all(8), child: Row(children: crumbs)),
+        Expanded(
+          child: Center(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Icon(AppIcons.emptyShelf, size: 64, color: Theme.of(context).colorScheme.outline),
+              const SizedBox(height: 12),
+              Text(searching ? 'Nothing matches "$_query".' : 'Nothing here yet.'),
+              if (!searching) ...[
+                const SizedBox(height: 16),
+                Wrap(spacing: 12, children: [
+                  FilledButton.icon(
+                      onPressed: _newNotebook, icon: Icon(AppIcons.add), label: const Text('New notebook')),
+                  OutlinedButton.icon(
+                      onPressed: _importPdf, icon: Icon(AppIcons.pdf), label: const Text('Import a PDF')),
+                ]),
+              ],
+            ]),
+          ),
+        ),
+      ]);
+    }
+
+    final showRecent = !searching && _view is _All && all.length > 3;
+    return CustomScrollView(slivers: [
+      SliverToBoxAdapter(child: _header(books.length)),
+      if (showRecent) ...[
+        _label('Jump back in'),
+        SliverToBoxAdapter(child: _recentRow(all.take(4).toList())),
+      ],
+      if (crumbs.isNotEmpty)
+        SliverToBoxAdapter(
+            child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: crumbs))),
+      if (folders.isNotEmpty) ...[
+        _label('Folders'),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          sliver: SliverGrid(
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 250, mainAxisExtent: 72, crossAxisSpacing: 14, mainAxisSpacing: 14),
+            delegate: SliverChildBuilderDelegate(
+              (_, i) => FadeIn(
+                  delay: Duration(milliseconds: 30 * i.clamp(0, 8)),
+                  child: _FolderTile(
+                    folder: folders[i],
+                    count: all.where((n) => n.folderId == folders[i].id).length,
+                    subfolders: _folders.where((f) => f.parentId == folders[i].id).length,
+                    onOpen: () => setState(() {
+                      _view = _InFolder(folders[i].id);
+                      _search.clear();
+                      _query = '';
+                    }),
+                    onAction: (a) => _folderAction(folders[i], a),
+                  )),
+              childCount: folders.length,
+            ),
+          ),
+        ),
+      ],
+      if (hits.isNotEmpty) ...[
+        _label('In your notes'),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(32, 0, 32, 12),
+          sliver: SliverList.list(children: [
+            for (final (m, page, line) in hits)
+              Card(
+                margin: const EdgeInsets.symmetric(vertical: 4),
+                child: ListTile(
+                  leading: Icon(AppIcons.search),
+                  title: Text(line, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text('${m.title} · page ${page + 1}'),
+                  trailing: Icon(AppIcons.chevron, size: 16),
+                  onTap: () => _openHit(m, page),
+                ),
+              ),
+          ]),
+        ),
+      ],
+      if (books.isNotEmpty) ...[
+        _label('Notebooks'),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(32, 0, 32, 60),
+          sliver: SliverGrid(
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 184, childAspectRatio: 0.58, crossAxisSpacing: 28, mainAxisSpacing: 30),
+            delegate: SliverChildBuilderDelegate(
+              (_, i) => FadeIn(
+                  delay: Duration(milliseconds: 35 * i.clamp(0, 12)),
+                  child: _NotebookTile(
+                    meta: books[i],
+                    store: store,
+                    folderName: searching || _view is! _InFolder ? _folder(books[i].folderId)?.name : null,
+                inTrash: books[i].deletedAt != null,
+                    onOpen: () => _openMeta(books[i]),
+                    onAction: (a) => _notebookAction(books[i], a),
+                  )),
+              childCount: books.length,
+            ),
+          ),
+        ),
+      ],
+    ]);
+  }
+
+  Widget _label(String t) => SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(32, 28, 32, 14),
+          child: Text(t.toUpperCase(),
+              style: Theme.of(context)
+                  .textTheme
+                  .labelSmall
+                  ?.copyWith(letterSpacing: 1.4, fontWeight: FontWeight.w800, color: context.pal.faint)),
+        ),
+      );
+}
+
+class _Sidebar extends StatelessWidget {
+  const _Sidebar({
+    required this.view,
+    required this.folders,
+    required this.childrenOf,
+    required this.onSelect,
+    required this.onNewFolder,
+    required this.onBackup,
+    required this.onThemeMode,
+    this.tags = const [],
+    this.trashCount = 0,
+  });
+  final List<String> tags;
+  final int trashCount;
+  final VoidCallback onBackup;
+  final ValueChanged<ThemeMode> onThemeMode;
+  final _View view;
+  final List<Folder> folders;
+  final List<Folder> Function(String?) childrenOf;
+  final ValueChanged<_View> onSelect;
+  final VoidCallback onNewFolder;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    Widget item(IconData icon, String label, _View v, bool selected, {Color? color, double indent = 0}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 1),
+          child: Material(
+            color: selected ? scheme.primaryContainer : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => onSelect(v),
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(14 + indent, 10, 12, 10),
+                child: Row(children: [
+                  Icon(icon, size: 20, color: color ?? (selected ? scheme.primary : context.pal.body)),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                          color: selected ? scheme.onPrimaryContainer : context.pal.body,
+                        )),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        );
+
+    List<Widget> tree(String? parent, double indent) => [
+          for (final f in childrenOf(parent)) ...[
+            item(AppIcons.folder, f.name, _InFolder(f.id), view is _InFolder && (view as _InFolder).id == f.id,
+                color: Color(f.color), indent: indent),
+            ...tree(f.id, indent + 18),
+          ],
+        ];
+
+    return ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 12), children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(10, 16, 10, 20),
+        child: Row(children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                  begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [scheme.primary, context.pal.accent2]),
+              borderRadius: BorderRadius.circular(11),
+              boxShadow: [
+                BoxShadow(color: scheme.primary.withValues(alpha: 0.35), blurRadius: 10, offset: const Offset(0, 4))
+              ],
+            ),
+            child: Icon(AppIcons.logo, color: context.pal.isDark ? context.pal.desk : Colors.white, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Text('Notes',
+              style:
+                  Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.3)),
+        ]),
+      ),
+      item(AppIcons.allNotebooks, 'All notebooks', const _All(), view is _All),
+      item(AppIcons.favorites, 'Favorites', const _Favorites(), view is _Favorites),
+      item(AppIcons.recent, 'Recent', const _Recent(), view is _Recent),
+      const SizedBox(height: 18),
+      Padding(
+        padding: const EdgeInsets.only(left: 14, right: 2, bottom: 4),
+        child: Row(children: [
+          Text('FOLDERS',
+              style: Theme.of(context)
+                  .textTheme
+                  .labelSmall
+                  ?.copyWith(letterSpacing: 1.2, fontWeight: FontWeight.w700, color: context.pal.muted)),
+          const Spacer(),
+          IconButton(
+              tooltip: 'New folder',
+              visualDensity: VisualDensity.compact,
+              onPressed: onNewFolder,
+              icon: Icon(AppIcons.add, size: 18)),
+        ]),
+      ),
+      if (folders.isEmpty)
+        Padding(
+          padding: EdgeInsets.fromLTRB(14, 4, 14, 8),
+          child: Text('Group notebooks by class or semester.', style: TextStyle(color: context.pal.faint)),
+        ),
+      ...tree(null, 0),
+      if (tags.isNotEmpty) ...[
+        const SizedBox(height: 18),
+        Padding(
+          padding: const EdgeInsets.only(left: 14, bottom: 6),
+          child: Text('TAGS',
+              style: Theme.of(context)
+                  .textTheme
+                  .labelSmall
+                  ?.copyWith(letterSpacing: 1.4, fontWeight: FontWeight.w800, color: context.pal.faint)),
+        ),
+        for (final t in tags)
+          item(AppIcons.tag, t, _Tagged(t), view is _Tagged && (view as _Tagged).tag == t, color: tagColor(t)),
+      ],
+      const SizedBox(height: 8),
+      item(AppIcons.trash, trashCount == 0 ? 'Trash' : 'Trash ($trashCount)', const _Trash(), view is _Trash),
+      const SizedBox(height: 10),
+      const Divider(),
+      Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          dense: true,
+          leading: Icon(AppIcons.backup),
+          title: const Text('Backup & restore', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: const Text('Save everything to Google Drive'),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          onTap: onBackup,
+        ),
+      ),
+      Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          dense: true,
+          leading: Icon(AppIcons.inbox),
+          title: const Text('PDFs from Claude', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: const Text('Open the Notes Inbox in Drive, then Open with Notes'),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          onTap: openDriveInbox,
+        ),
+      ),
+      Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          dense: true,
+          leading: Icon(AppIcons.download),
+          title: const Text('Updates', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: Text(appVersionLabel),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          onTap: appRepo.isEmpty ? null : openUpdates,
+        ),
+      ),
+      const SizedBox(height: 12),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(14, 0, 4, 8),
+        child: Text('APPEARANCE',
+            style: Theme.of(context)
+                .textTheme
+                .labelSmall
+                ?.copyWith(letterSpacing: 1.4, fontWeight: FontWeight.w800, color: context.pal.faint)),
+      ),
+      ValueListenableBuilder<ThemeMode>(
+        valueListenable: themeMode,
+        builder: (context, mode, _) => _ThemeSwitch(mode: mode, onChanged: onThemeMode),
+      ),
+    ]);
+  }
+}
+
+class _FolderTile extends StatelessWidget {
+  const _FolderTile(
+      {required this.folder, required this.count, required this.onOpen, required this.onAction, this.subfolders = 0});
+  final Folder folder;
+  final int count, subfolders;
+  final VoidCallback onOpen;
+  final ValueChanged<String> onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Color(folder.color);
+    return Pressable(
+        child: Material(
+      color: Color.alphaBlend(color.withValues(alpha: context.pal.isDark ? 0.16 : 0.12), context.pal.panel),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onOpen,
+        child: Row(children: [
+          const SizedBox(width: 14),
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(color: color.withValues(alpha: 0.25), borderRadius: BorderRadius.circular(12)),
+            child: Icon(AppIcons.folder,
+                size: 24,
+                color: Color.lerp(
+                    color, context.pal.isDark ? Colors.white : Colors.black, context.pal.isDark ? 0.15 : 0.35)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(folder.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                  const SizedBox(height: 2),
+                  Text(
+                      [
+                        if (subfolders > 0) '$subfolders folder${subfolders == 1 ? '' : 's'}',
+                        if (count > 0 || subfolders == 0) '$count notebook${count == 1 ? '' : 's'}',
+                      ].join(' · '),
+                      style: TextStyle(color: context.pal.muted, fontSize: 13)),
+                ]),
+          ),
+          PopupMenuButton<String>(
+            icon: Icon(AppIcons.more),
+            onSelected: onAction,
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'rename', child: Text('Rename')),
+              PopupMenuItem(value: 'color', child: Text('Change color')),
+              PopupMenuItem(value: 'move', child: Text('Move to…')),
+              PopupMenuItem(value: 'delete', child: Text('Delete folder')),
+            ],
+          ),
+        ]),
+      ),
+    ));
+  }
+}
+
+class _NotebookTile extends StatelessWidget {
+  const _NotebookTile({
+    required this.meta,
+    required this.store,
+    required this.onOpen,
+    required this.onAction,
+    this.folderName,
+    this.inTrash = false,
+  });
+  final bool inTrash;
+  final NotebookMeta meta;
+  final LocalStore store;
+  final VoidCallback onOpen;
+  final ValueChanged<String> onAction;
+  final String? folderName;
+
+  @override
+  Widget build(BuildContext context) {
+    final img = meta.design.coverImage;
+    const pageEdge = BorderRadius.horizontal(left: Radius.circular(4), right: Radius.circular(10));
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Expanded(
+        child: GestureDetector(
+          onTap: onOpen,
+          onLongPress: () => onAction('design'),
+          child: Pressable(
+              scale: 0.96,
+              child: Stack(children: [
+                // page edges peeking out behind the cover give the book some depth
+                for (final o in const [6.0, 3.0])
+                  Positioned(
+                    left: 4,
+                    top: o,
+                    right: 0,
+                    bottom: o,
+                    child: Transform.translate(
+                      offset: Offset(o, 0),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: o == 6 ? const Color(0xFFE6E3DD) : const Color(0xFFF8F7F4),
+                          borderRadius: pageEdge,
+                          border: Border.all(color: context.pal.border),
+                        ),
+                      ),
+                    ),
+                  ),
+                Positioned.fill(
+                  right: 8,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: pageEdge,
+                      boxShadow: [
+                        BoxShadow(
+                            color: Colors.black.withValues(alpha: context.pal.isDark ? 0.5 : 0.16),
+                            blurRadius: 16,
+                            offset: const Offset(0, 9)),
+                        BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.1), blurRadius: 2, offset: const Offset(0, 1)),
+                      ],
+                    ),
+                    child: NotebookCover(
+                      design: meta.design,
+                      title: meta.title,
+                      imageFile: img == null ? null : store.assetFile(meta.id, img),
+                    ),
+                  ),
+                ),
+                if (meta.favorite)
+                  const Positioned(
+                    top: 0,
+                    right: 22,
+                    child: _Bookmark(),
+                  ),
+                if (meta.locked || inTrash)
+                  Positioned.fill(
+                    right: 8,
+                    child: ClipRRect(
+                      borderRadius: pageEdge,
+                      child: ColoredBox(
+                        color: Colors.black.withValues(alpha: inTrash ? 0.35 : 0.45),
+                        child: Center(
+                          child: Icon(inTrash ? AppIcons.trash : AppIcons.lock, color: Colors.white, size: 34),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (examCountdown(meta.examDate) case final exam?)
+                  Positioned(
+                    left: 8,
+                    bottom: 10,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                        boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 4, offset: Offset(0, 2))],
+                      ),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(AppIcons.calendar, size: 13, color: const Color(0xFFD93A3A)),
+                        const SizedBox(width: 4),
+                        Text(exam,
+                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFF22262F))),
+                      ]),
+                    ),
+                  ),
+              ])),
+        ),
+      ),
+      const SizedBox(height: 10),
+      Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(meta.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+            const SizedBox(height: 2),
+            Row(children: [
+              for (final t in meta.tags.take(4))
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: Tooltip(
+                    message: t,
+                    child: Container(
+                        width: 8, height: 8, decoration: BoxDecoration(color: tagColor(t), shape: BoxShape.circle)),
+                  ),
+                ),
+              Expanded(
+                child: Text(
+                  [
+                    '${meta.pageCount} page${meta.pageCount == 1 ? '' : 's'}',
+                    if (folderName != null) folderName!,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: context.pal.muted, fontSize: 13),
+                ),
+              ),
+            ]),
+          ]),
+        ),
+        PopupMenuButton<String>(
+          padding: EdgeInsets.zero,
+          icon: Icon(AppIcons.more),
+          onSelected: onAction,
+          itemBuilder: (_) => inTrash
+              ? const [
+                  PopupMenuItem(value: 'restore', child: Text('Restore')),
+                  PopupMenuItem(value: 'forever', child: Text('Delete for good')),
+                ]
+              : [
+                  const PopupMenuItem(value: 'design', child: Text('Cover and paper…')),
+                  const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                  PopupMenuItem(
+                      value: 'favorite', child: Text(meta.favorite ? 'Remove from favorites' : 'Add to favorites')),
+                  const PopupMenuItem(value: 'tags', child: Text('Tags…')),
+                  PopupMenuItem(value: 'exam', child: Text(meta.examDate == null ? 'Set exam date…' : 'Change exam date…')),
+                  if (meta.examDate != null) const PopupMenuItem(value: 'noexam', child: Text('Remove exam date')),
+                  PopupMenuItem(value: 'lock', child: Text(meta.locked ? 'Remove lock' : 'Lock with PIN…')),
+                  const PopupMenuItem(value: 'move', child: Text('Move to folder…')),
+                  const PopupMenuItem(value: 'duplicate', child: Text('Duplicate')),
+                  const PopupMenuItem(value: 'delete', child: Text('Move to trash')),
+                ],
+        ),
+      ]),
+    ]);
+  }
+}
+
+/// Ribbon bookmark shown on favorite notebooks.
+class _Bookmark extends StatelessWidget {
+  const _Bookmark();
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(size: const Size(20, 34), painter: _BookmarkPainter());
+  }
+}
+
+class _BookmarkPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size s) {
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(s.width, 0)
+      ..lineTo(s.width, s.height)
+      ..lineTo(s.width / 2, s.height - 7)
+      ..lineTo(0, s.height)
+      ..close();
+    canvas.drawShadow(path, Colors.black, 2, false);
+    canvas.drawPath(path, Paint()..color = const Color(0xFFE53950));
+  }
+
+  @override
+  bool shouldRepaint(_BookmarkPainter old) => false;
+}
+
+class _ProgressDialog extends StatelessWidget {
+  const _ProgressDialog({required this.title, required this.progress});
+  final String title;
+  final ValueNotifier<(int, int)> progress;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(title),
+      content: ValueListenableBuilder<(int, int)>(
+        valueListenable: progress,
+        builder: (_, v, __) {
+          final (done, total) = v;
+          return Column(mainAxisSize: MainAxisSize.min, children: [
+            LinearProgressIndicator(value: total == 0 ? null : done / total),
+            const SizedBox(height: 12),
+            Text(total == 0 ? 'Opening…' : 'Page $done of $total'),
+          ]);
+        },
+      ),
+    );
+  }
+}
+
+/// Light / dark / system switch at the bottom of the sidebar.
+class _ThemeSwitch extends StatelessWidget {
+  const _ThemeSwitch({required this.mode, required this.onChanged});
+  final ThemeMode mode;
+  final ValueChanged<ThemeMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.pal;
+    final scheme = Theme.of(context).colorScheme;
+    Widget seg(ThemeMode m, IconData icon, String label) {
+      final on = m == mode;
+      return Expanded(
+        child: Tooltip(
+          message: '$label mode',
+          child: GestureDetector(
+            onTap: () => onChanged(m),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              decoration: BoxDecoration(
+                color: on ? p.panel : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                boxShadow: on ? p.shadowFor(0) : null,
+              ),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(icon, size: 18, color: on ? scheme.primary : p.muted),
+                const SizedBox(height: 2),
+                Text(label,
+                    style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: on ? FontWeight.w700 : FontWeight.w600,
+                        color: on ? p.text : p.muted)),
+              ]),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(color: p.panelAlt, borderRadius: BorderRadius.circular(13)),
+      child: Row(children: [
+        seg(ThemeMode.light, AppIcons.lightMode, 'Light'),
+        seg(ThemeMode.dark, AppIcons.darkMode, 'Dark'),
+        seg(ThemeMode.system, AppIcons.systemMode, 'Auto'),
+      ]),
+    );
+  }
+}
+
+/// Pick tags for a notebook: tap existing ones, or type a new one.
+class _TagDialog extends StatefulWidget {
+  const _TagDialog({required this.current, required this.all});
+  final List<String> current, all;
+
+  @override
+  State<_TagDialog> createState() => _TagDialogState();
+}
+
+class _TagDialogState extends State<_TagDialog> {
+  late final Set<String> _on = {...widget.current};
+  late final List<String> _all = {...widget.all, ...widget.current, 'Exam', 'Homework', 'Revision'}.toList()..sort();
+  final _new = TextEditingController();
+
+  @override
+  void dispose() {
+    _new.dispose();
+    super.dispose();
+  }
+
+  void _add() {
+    final t = _new.text.trim();
+    if (t.isEmpty) return;
+    setState(() {
+      if (!_all.contains(t)) _all.add(t);
+      _on.add(t);
+      _new.clear();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Tags'),
+      content: SizedBox(
+        width: 380,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final t in _all)
+              FilterChip(
+                avatar: CircleAvatar(backgroundColor: tagColor(t), radius: 5),
+                label: Text(t),
+                selected: _on.contains(t),
+                onSelected: (v) => setState(() => v ? _on.add(t) : _on.remove(t)),
+              ),
+          ]),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _new,
+            decoration:
+                InputDecoration(hintText: 'New tag', suffixIcon: IconButton(onPressed: _add, icon: Icon(AppIcons.add))),
+            onSubmitted: (_) => _add(),
+          ),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, _all.where(_on.contains).toList()), child: const Text('Save')),
+      ],
+    );
+  }
+}

@@ -1,0 +1,130 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../audio/audio_controller.dart';
+import '../theme.dart';
+import '../widgets/app_icons.dart';
+
+/// Recording and playback controls, floating under the app bar.
+class AudioBar extends StatelessWidget {
+  const AudioBar({super.key, required this.a, required this.onClose});
+  final AudioController a;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: a,
+      builder: (context, _) {
+        if (a.isRecording) {
+          return FloatingBar(
+            padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              const _Pulse(),
+              const SizedBox(width: 10),
+              Text('Recording  ${formatMs(a.recordedMs)}',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()])),
+              const SizedBox(width: 6),
+              Text('· your notes are synced to the audio', style: TextStyle(color: context.pal.muted)),
+              const SizedBox(width: 10),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: context.pal.danger),
+                onPressed: a.stopRecording,
+                icon: Icon(AppIcons.stop, size: 18),
+                label: const Text('Stop'),
+              ),
+            ]),
+          );
+        }
+        final r = a.current ?? (a.recordings.isEmpty ? null : a.recordings.last);
+        final dur = (r?.durationMs ?? 0).toDouble();
+        return FloatingBar(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(
+              tooltip: 'Record',
+              onPressed: () async {
+                final ok = await a.startRecording();
+                if (!ok && context.mounted && a.error != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(a.error!)));
+                }
+              },
+              icon: Icon(AppIcons.micOn, color: context.pal.danger),
+            ),
+            if (r != null) ...[
+              IconButton.filledTonal(
+                tooltip: a.playing ? 'Pause' : 'Play',
+                onPressed: a.togglePlay,
+                icon: Icon(a.playing ? AppIcons.pause : AppIcons.play),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'Recordings',
+                onSelected: (id) => a.select(a.recordings.firstWhere((x) => x.id == id)),
+                itemBuilder: (_) => [
+                  for (final x in a.recordings.reversed)
+                    CheckedPopupMenuItem(value: x.id, checked: x == r, child: Text('${x.name} · ${formatMs(x.durationMs)}')),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(r.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                ),
+              ),
+              SizedBox(
+                width: 220,
+                child: Slider(
+                  value: a.positionMs.clamp(0, dur.round()).toDouble(),
+                  max: dur <= 0 ? 1 : dur,
+                  onChanged: dur <= 0 ? null : (v) => a.seek(v.round()),
+                ),
+              ),
+              Text('${formatMs(a.positionMs)} / ${formatMs(r.durationMs)}',
+                  style: TextStyle(fontFeatures: [FontFeature.tabularFigures()], color: context.pal.muted)),
+              const SizedBox(width: 8),
+              FilterChip(
+                avatar: Icon(AppIcons.headphones, size: 16),
+                label: const Text('Tap ink to play'),
+                selected: a.c.tapToPlay,
+                onSelected: (v) {
+                  a.c.tapToPlay = v;
+                  a.c.changed(save: false);
+                },
+              ),
+              IconButton(
+                tooltip: 'Delete this recording',
+                onPressed: () => a.delete(r),
+                icon: Icon(AppIcons.delete, size: 20),
+              ),
+            ] else
+              const Padding(
+                padding: EdgeInsets.only(right: 8),
+                child: Text('Record a lecture: your notes will be linked to the audio.'),
+              ),
+            IconButton(tooltip: 'Close audio', onPressed: onClose, icon: Icon(AppIcons.close, size: 18)),
+          ]),
+        );
+      },
+    );
+  }
+}
+
+class _Pulse extends StatefulWidget {
+  const _Pulse();
+
+  @override
+  State<_Pulse> createState() => _PulseState();
+}
+
+class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
+  late final _a = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _a.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+        opacity: Tween(begin: 0.35, end: 1.0).animate(_a),
+        child: Container(width: 12, height: 12, decoration: BoxDecoration(color: context.pal.danger, shape: BoxShape.circle)),
+      );
+}

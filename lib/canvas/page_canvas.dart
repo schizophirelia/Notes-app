@@ -1,0 +1,1169 @@
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../theme.dart';
+import '../models/models.dart';
+import 'notebook_controller.dart';
+import 'painters.dart';
+
+const double kPageGap = 28;
+
+/// All pages of a notebook in one continuous, zoomable column.
+///
+/// Input: a stylus (or one finger when "stylus only" is off) uses the current
+/// tool on the page it touches. Two fingers scroll and pinch-zoom; with
+/// "stylus only" on, one finger scrolls too, with momentum. The stylus eraser
+/// end always erases.
+class DocumentCanvas extends StatefulWidget {
+  const DocumentCanvas({
+    super.key,
+    required this.c,
+    required this.assetsDir,
+    this.onVisiblePage,
+    this.topInset = 16,
+    this.bottomInset = 80,
+    this.onOpenLink,
+    this.onAudioTap,
+    this.onPenDetected,
+  });
+  final NotebookController c;
+  final String assetsDir;
+  final ValueChanged<int>? onVisiblePage;
+
+  /// Tapping a page link.
+  final ValueChanged<PageLink>? onOpenLink;
+
+  /// Tapping ink that has a recording time (when tap-to-play is on).
+  final ValueChanged<Stroke>? onAudioTap;
+
+  /// The pen was used for the first time and fingers switched to scrolling.
+  final VoidCallback? onPenDetected;
+
+  /// Space kept clear for the floating toolbars.
+  final double topInset, bottomInset;
+
+  @override
+  State<DocumentCanvas> createState() => _DocumentCanvasState();
+}
+
+enum _Mode { none, draw, erase, lasso, move, resize, text, navigate, tape, tapeTap, laser, tap }
+
+class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProviderStateMixin {
+  NotebookController get c => widget.c;
+
+  double _scale = 1;
+  Offset _offset = Offset.zero;
+  bool _fitted = false;
+  Size _viewport = Size.zero;
+
+  final Map<int, Offset> _touches = {};
+  final Map<int, VelocityTracker> _trackers = {};
+  int? _toolPointer;
+  _Mode _mode = _Mode.none;
+  Offset? _downAt;
+  Offset? _eraserAt;
+  int _visiblePage = 0;
+  Offset? _docDownAt; // on-page point where the tool pointer went down
+  DateTime? _downTime;
+  Tape? _tapeHit;
+
+  // Ruler, in viewport coordinates.
+  Offset? _rulerCenter;
+  double _rulerAngle = -0.12;
+  static const double _rulerHeight = 84;
+  double get _rulerLength => math.max(_viewport.width * 0.8, 400);
+
+  // Finger taps (when fingers don't draw) can reveal tapes and open links.
+  Offset? _fingerDownAt;
+
+  late final Ticker _ticker = createTicker(_onFling);
+  Simulation? _flingX, _flingY;
+  Duration? _flingStart;
+
+  // ---- layout ----------------------------------------------------------------
+
+  List<double> _tops = const [], _lefts = const [];
+  double _docWidth = kPageWidth;
+  double _docHeight = 0;
+  double _maxW = kPageWidth, _maxH = 0;
+  ViewMode? _laidOutAs;
+
+  void _layout() {
+    final pages = c.notebook.pages;
+    final n = pages.length;
+    _maxW = pages.fold<double>(0, (m, p) => math.max(m, p.width));
+    _maxH = pages.fold<double>(0, (m, p) => math.max(m, p.height));
+    final tops = List<double>.filled(n, 0), lefts = List<double>.filled(n, 0);
+    switch (c.viewMode) {
+      case ViewMode.scroll:
+        var y = 0.0;
+        for (var i = 0; i < n; i++) {
+          tops[i] = y;
+          lefts[i] = (_maxW - pages[i].width) / 2;
+          y += pages[i].height + kPageGap;
+        }
+        _docWidth = _maxW;
+        _docHeight = y - kPageGap;
+      case ViewMode.twoUp:
+        var y = 0.0;
+        for (var i = 0; i < n; i += 2) {
+          final rowH = math.max(pages[i].height, i + 1 < n ? pages[i + 1].height : 0.0);
+          for (var k = i; k < math.min(i + 2, n); k++) {
+            tops[k] = y;
+            lefts[k] = (k - i) * (_maxW + kPageGap) + (_maxW - pages[k].width) / 2;
+          }
+          y += rowH + kPageGap;
+        }
+        _docWidth = n > 1 ? _maxW * 2 + kPageGap : _maxW;
+        _docHeight = y - kPageGap;
+      case ViewMode.book:
+        for (var i = 0; i < n; i++) {
+          lefts[i] = i * (_maxW + kPageGap * 3) + (_maxW - pages[i].width) / 2;
+          tops[i] = (_maxH - pages[i].height) / 2;
+        }
+        _docWidth = n * (_maxW + kPageGap * 3) - kPageGap * 3;
+        _docHeight = _maxH;
+    }
+    _tops = tops;
+    _lefts = lefts;
+  }
+
+  Offset _pageOrigin(int i) => Offset(_lefts[i], _tops[i]);
+
+  Rect _pageRect(int i) => _pageOrigin(i) & Size(c.notebook.pages[i].width, c.notebook.pages[i].height);
+
+  /// The page under a document point, or the nearest one.
+  int _pageAt(Offset d) {
+    var best = 0;
+    var bestDist = double.infinity;
+    for (var i = 0; i < _tops.length; i++) {
+      final r = _pageRect(i).inflate(kPageGap / 2);
+      if (r.contains(d)) return i;
+      final dx = math.max(0.0, math.max(r.left - d.dx, d.dx - r.right));
+      final dy = math.max(0.0, math.max(r.top - d.dy, d.dy - r.bottom));
+      final dist = dx * dx + dy * dy;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /// Scale that fits the layout on screen: page width, or a whole page in book mode.
+  double get _fitScale => c.viewMode == ViewMode.book
+      ? math.min(_viewport.width / (_maxW + 48),
+          (_viewport.height - widget.topInset - widget.bottomInset) / (_maxH + 16)).clamp(0.05, 3.0)
+      : math.min(_viewport.width / (_docWidth + 48), 3.0);
+
+  /// Offset that shows page [i] (book mode: centred; otherwise at the top).
+  Offset _offsetFor(int i) {
+    if (c.viewMode == ViewMode.book) {
+      final r = _pageRect(i);
+      return Offset(_viewport.width / 2 - r.center.dx * _scale, widget.topInset + 8 - r.top * _scale);
+    }
+    return Offset((_viewport.width - _docWidth * _scale) / 2, widget.topInset - _tops[i] * _scale);
+  }
+
+  Offset _toDoc(Offset viewport) => (viewport - _offset) / _scale;
+
+  void _fit({int? toPage}) {
+    if (_viewport.isEmpty) return;
+    _scale = _fitScale;
+    _offset = _offsetFor((toPage ?? 0).clamp(0, math.max(0, _tops.length - 1)));
+    _fitted = true;
+  }
+
+  void _clamp() {
+    final contentH = _docHeight * _scale;
+    final minY = math.min(widget.topInset, _viewport.height - contentH - widget.bottomInset);
+    final contentW = _docWidth * _scale;
+    final double minX, maxX;
+    if (contentW <= _viewport.width) {
+      minX = maxX = (_viewport.width - contentW) / 2;
+    } else {
+      minX = _viewport.width - contentW - 24;
+      maxX = 24;
+    }
+    _offset = Offset(_offset.dx.clamp(minX, maxX), _offset.dy.clamp(minY, widget.topInset));
+    final mid = _pageAt(_toDoc(Offset(_viewport.width / 2, _viewport.height / 3)));
+    if (mid != _visiblePage) {
+      _visiblePage = mid;
+      widget.onVisiblePage?.call(mid);
+    }
+  }
+
+  void _jumpTo(int i) {
+    _ticker.stop();
+    setState(() {
+      _layout();
+      _offset = c.viewMode == ViewMode.book ? _offsetFor(i) : Offset(_offset.dx, _offsetFor(i).dy);
+      _clamp();
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    c.onJumpToPage = _jumpTo;
+    c.onFitWidth = () => setState(() {
+          _fit(toPage: _visiblePage);
+          _clamp();
+        });
+  }
+
+  @override
+  void dispose() {
+    if (c.onJumpToPage == _jumpTo) c.onJumpToPage = null;
+    c.onFitWidth = null;
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  // ---- momentum --------------------------------------------------------------
+
+  void _startFling(Velocity v) {
+    final px = v.pixelsPerSecond;
+    if (c.viewMode == ViewMode.book && (_scale - _fitScale).abs() < 0.02) {
+      // Book mode: a swipe turns the page; otherwise settle on the nearest one.
+      final here = _pageAt(_toDoc(_viewport.center(Offset.zero)));
+      final to = (px.dx < -300 ? here + 1 : px.dx > 300 ? here - 1 : here).clamp(0, _tops.length - 1);
+      final target = _offsetFor(to);
+      _flingX = SpringSimulation(
+          SpringDescription.withDampingRatio(mass: 1, stiffness: 260, ratio: 1), _offset.dx, target.dx, px.dx);
+      _flingY = SpringSimulation(
+          SpringDescription.withDampingRatio(mass: 1, stiffness: 260, ratio: 1), _offset.dy, target.dy, 0);
+      _flingStart = null;
+      _ticker
+        ..stop()
+        ..start();
+      return;
+    }
+    if (px.distance < 200) return;
+    _flingX = FrictionSimulation(0.12, _offset.dx, px.dx);
+    _flingY = FrictionSimulation(0.12, _offset.dy, px.dy);
+    _flingStart = null;
+    _ticker
+      ..stop()
+      ..start();
+  }
+
+  void _onFling(Duration elapsed) {
+    _flingStart ??= elapsed;
+    final t = (elapsed - _flingStart!).inMicroseconds / 1e6;
+    final fx = _flingX!, fy = _flingY!;
+    setState(() {
+      _offset = Offset(fx.x(t), fy.x(t));
+      _clamp();
+    });
+    if (fx.isDone(t) && fy.isDone(t)) _ticker.stop();
+  }
+
+  // ---- input -----------------------------------------------------------------
+
+  bool _isStylus(PointerEvent e) => e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
+
+  /// Palm rejection: once a pen has been used on this screen, fingers only
+  /// pan and zoom. While the pen is near or on the glass (and for a moment
+  /// after), touches are ignored entirely, so a resting hand does nothing.
+  bool _penSeen = false;
+  DateTime _penActiveAt = DateTime(0);
+  bool get _fingersDraw => !c.stylusOnly;
+  bool get _palmWindow => _penSeen && DateTime.now().difference(_penActiveAt).inMilliseconds < 450;
+
+  void _notePen(PointerEvent e) {
+    if (!_isStylus(e)) return;
+    _penActiveAt = DateTime.now();
+    if (_penSeen) return;
+    _penSeen = true;
+    if (c.penDetected()) widget.onPenDetected?.call();
+  }
+
+  /// Holding the pen's side button (Lenovo Precision Pen, most active pens)
+  /// erases while held, like flipping the pen over.
+  static bool _barrelButton(PointerEvent e) =>
+      (e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus) &&
+      e.buttons & (kPrimaryStylusButton | kSecondaryStylusButton) != 0;
+
+  void _onHover(PointerHoverEvent e) => _notePen(e);
+
+  /// Converts a viewport point to (page index, point on that page).
+  (int, Offset) _hit(Offset viewport) {
+    final d = _toDoc(viewport);
+    final i = _pageAt(d);
+    return (i, d - _pageOrigin(i));
+  }
+
+  Offset _onActivePage(Offset viewport) => _toDoc(viewport) - _pageOrigin(c.pageIndex);
+
+  void _onDown(PointerDownEvent e) {
+    _ticker.stop();
+    _notePen(e);
+    final local = e.localPosition;
+    final touch = e.kind == PointerDeviceKind.touch;
+    if (touch && (_palmWindow || (_toolPointer != null && _penSeen))) return; // palm
+    final canUseTool = _toolPointer == null &&
+        (_isStylus(e) || e.kind == PointerDeviceKind.mouse || (touch && _fingersDraw && _touches.isEmpty));
+
+    if (!canUseTool) {
+      if (touch) {
+        // A second finger while a finger was drawing means "pinch": cancel it.
+        if (_toolPointer != null && _mode != _Mode.navigate && _fingersDraw) _cancelToolGesture();
+        _fingerDownAt = _touches.isEmpty ? local : null;
+        _touches[e.pointer] = local;
+        _trackers[e.pointer] = VelocityTracker.withKind(e.kind)..addPosition(e.timeStamp, local);
+      }
+      return;
+    }
+
+    final (index, p) = _hit(local);
+    if (index != c.pageIndex) c.activatePage(index);
+    _toolPointer = e.pointer;
+    _downAt = local;
+    _docDownAt = p;
+    _downTime = DateTime.now();
+
+    final link = c.tool == Tool.text ? null : c.linkAt(p);
+    final isEraser = e.kind == PointerDeviceKind.invertedStylus || _barrelButton(e) || c.tool == Tool.eraser;
+    if (link != null && !isEraser && c.tool != Tool.lasso) {
+      _mode = _Mode.tap;
+    } else if (c.tapToPlay && !isEraser) {
+      _mode = _Mode.tap;
+    } else if (isEraser) {
+      _mode = _Mode.erase;
+      _eraserAt = p;
+      c.eraseAt(p);
+    } else {
+      switch (c.tool) {
+        case Tool.pen:
+        case Tool.highlighter:
+          _mode = _Mode.draw;
+          c.beginStroke(p, e.pressure, guide: _rulerGuide(local));
+        case Tool.lasso:
+          final box = c.selectionBounds;
+          final handle = c.resizeHandle;
+          if (handle != null && (handle - p).distance < 34 / _scale.clamp(0.5, 2.0)) {
+            _mode = _Mode.resize;
+            c.beginResize();
+          } else if (box != null && box.inflate(12).contains(p)) {
+            _mode = _Mode.move;
+          } else {
+            _mode = _Mode.lasso;
+            c.beginLasso(p);
+          }
+        case Tool.text:
+          _mode = _Mode.text;
+        case Tool.tape:
+          _tapeHit = c.tapeAt(p);
+          _mode = _tapeHit != null ? _Mode.tapeTap : _Mode.tape;
+        case Tool.laser:
+          _mode = _Mode.laser;
+          c.laserTo(p);
+        case Tool.eraser:
+          break;
+      }
+    }
+    if (e.kind == PointerDeviceKind.touch) _touches[e.pointer] = local;
+    setState(() {});
+  }
+
+  /// When the ruler is out and the pen starts right along one of its long
+  /// edges, the stroke follows that edge.
+  (Offset, Offset)? _rulerGuide(Offset local) {
+    final rc = _rulerCenter;
+    if (!c.rulerOn || rc == null) return null;
+    final u = Offset(math.cos(_rulerAngle), math.sin(_rulerAngle));
+    final n = Offset(-u.dy, u.dx);
+    final rel = local - rc;
+    final along = rel.dx * u.dx + rel.dy * u.dy;
+    final across = rel.dx * n.dx + rel.dy * n.dy;
+    if (along.abs() > _rulerLength / 2 + 20) return null;
+    final edge = across.sign * _rulerHeight / 2;
+    if ((across.abs() - _rulerHeight / 2).abs() > 30) return null;
+    final a = rc + n * edge - u * (_rulerLength / 2), b = rc + n * edge + u * (_rulerLength / 2);
+    final origin = _pageOrigin(c.pageIndex);
+    return (_toDoc(a) - origin, _toDoc(b) - origin);
+  }
+
+  void _cancelToolGesture() {
+    if (_mode == _Mode.draw) c.cancelStroke();
+    if (_mode == _Mode.resize) c.endResize();
+    if (_mode == _Mode.tape) c.liveTape = null;
+    if (_mode == _Mode.lasso) c.lassoPath = [];
+    if (_mode == _Mode.erase) c.endErase();
+    if (_mode == _Mode.move) c.endMove();
+    _toolPointer = null;
+    _mode = _Mode.navigate;
+    _eraserAt = null;
+    setState(() {});
+  }
+
+  void _onMove(PointerMoveEvent e) {
+    _notePen(e);
+    final local = e.localPosition;
+    if (e.pointer == _toolPointer && _mode != _Mode.navigate) {
+      final p = _onActivePage(local);
+      switch (_mode) {
+        case _Mode.draw:
+          c.extendStroke(p, e.pressure);
+        case _Mode.erase:
+          _eraserAt = p;
+          c.eraseAt(p);
+          setState(() {});
+        case _Mode.lasso:
+          c.extendLasso(p);
+        case _Mode.move:
+          c.moveSelection(e.delta / _scale);
+        case _Mode.resize:
+          c.resizeTo(p);
+        case _Mode.tape:
+          c.dragTape(_docDownAt!, p);
+        case _Mode.laser:
+          c.laserTo(p);
+        default:
+          break;
+      }
+      if (e.kind == PointerDeviceKind.touch) _touches[e.pointer] = local;
+      return;
+    }
+    if (!_touches.containsKey(e.pointer)) return;
+    _trackers[e.pointer]?.addPosition(e.timeStamp, local);
+    final before = Map<int, Offset>.from(_touches);
+    _touches[e.pointer] = local;
+    _navigate(before, _touches);
+  }
+
+  void _navigate(Map<int, Offset> before, Map<int, Offset> after) {
+    if (after.length == 1) {
+      setState(() {
+        _offset += after.values.first - before.values.first;
+        _clamp();
+      });
+      return;
+    }
+    final ids = after.keys.take(2).toList();
+    final a0 = before[ids[0]]!, b0 = before[ids[1]]!;
+    final a1 = after[ids[0]]!, b1 = after[ids[1]]!;
+    final c0 = (a0 + b0) / 2, c1 = (a1 + b1) / 2;
+    final d0 = (a0 - b0).distance, d1 = (a1 - b1).distance;
+    final newScale = d0 > 0 ? (_scale * d1 / d0).clamp(0.2, 6.0) : _scale;
+    final docPt = _toDoc(c0);
+    setState(() {
+      _scale = newScale;
+      _offset = c1 - docPt * _scale;
+      _clamp();
+    });
+  }
+
+  void _onUp(PointerEvent e) {
+    _notePen(e);
+    final wasNav = _touches.containsKey(e.pointer) && e.pointer != _toolPointer;
+    if (wasNav &&
+        _touches.length == 1 &&
+        e is PointerUpEvent &&
+        _fingerDownAt != null &&
+        (e.localPosition - _fingerDownAt!).distance < 10) {
+      _fingerTap(e.localPosition);
+    }
+    _fingerDownAt = null;
+    _touches.remove(e.pointer);
+    final tracker = _trackers.remove(e.pointer);
+    if (wasNav && _touches.isEmpty && tracker != null && e is PointerUpEvent) {
+      _startFling(tracker.getVelocity());
+    }
+    if (e.pointer != _toolPointer) return;
+    final cancelled = e is PointerCancelEvent;
+    final still = _downAt != null && (e.localPosition - _downAt!).distance < 12;
+    switch (_mode) {
+      case _Mode.draw:
+        cancelled ? c.cancelStroke() : c.endStroke();
+      case _Mode.resize:
+        c.endResize();
+      case _Mode.tape:
+        cancelled ? c.liveTape = null : c.endTape();
+      case _Mode.tapeTap:
+        final t = _tapeHit;
+        if (t != null && !cancelled && still) {
+          final held = DateTime.now().difference(_downTime ?? DateTime.now()).inMilliseconds;
+          held > 650 ? c.deleteTape(t.id) : c.toggleTape(t.id);
+        }
+        _tapeHit = null;
+      case _Mode.tap:
+        if (!cancelled && still && _docDownAt != null) {
+          final held = DateTime.now().difference(_downTime ?? DateTime.now()).inMilliseconds;
+          final link = held > 650 ? c.linkAt(_docDownAt!) : null;
+          link != null ? c.deleteLink(link.id) : _tapAt(_docDownAt!); // hold a link to remove it
+        }
+      case _Mode.erase:
+        c.endErase();
+        _eraserAt = null;
+      case _Mode.lasso:
+        c.endLasso();
+      case _Mode.move:
+        c.endMove();
+      case _Mode.text:
+        final moved = _downAt == null ? 0.0 : (e.localPosition - _downAt!).distance;
+        if (!cancelled && moved < 12) {
+          final p = _onActivePage(e.localPosition);
+          if (c.editingTextId != null) {
+            if (c.textAt(p)?.id == c.editingTextId) break; // tap inside the open box
+            c.finishTextEdit();
+          } else {
+            c.tapText(p);
+          }
+        }
+      default:
+        break;
+    }
+    _toolPointer = null;
+    _mode = _touches.isEmpty ? _Mode.none : _Mode.navigate;
+    setState(() {});
+  }
+
+  /// A tap with the tool pointer that isn't drawing: links and audio.
+  void _tapAt(Offset p) {
+    final link = c.linkAt(p);
+    if (link != null) {
+      widget.onOpenLink?.call(link);
+      return;
+    }
+    if (c.tapToPlay) {
+      final s = c.audioStrokeAt(p);
+      if (s != null) widget.onAudioTap?.call(s);
+    }
+  }
+
+  /// A one-finger tap when fingers only scroll: reveal tape, open a link.
+  void _fingerTap(Offset local) {
+    final (index, p) = _hit(local);
+    if (index != c.pageIndex) c.activatePage(index);
+    final tape = c.tapeAt(p);
+    if (tape != null) {
+      c.toggleTape(tape.id);
+      return;
+    }
+    if (c.toggleCheckboxAt(p)) return;
+    _tapAt(p);
+  }
+
+  void _onSignal(PointerSignalEvent e) {
+    if (e is PointerScrollEvent) {
+      setState(() {
+        _offset -= e.scrollDelta;
+        _clamp();
+      });
+    }
+  }
+
+  // ---- build -------------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, box) {
+      final resized = _viewport != box.biggest;
+      final widthChanged = _fitted && _viewport.width != box.biggest.width;
+      _viewport = box.biggest;
+      _layout();
+      if (!_fitted) _fit();
+      if (_laidOutAs != null && _laidOutAs != c.viewMode) {
+        _fit(toPage: c.pageIndex);
+      } else if (widthChanged && c.viewMode != ViewMode.scroll) {
+        _fit(toPage: c.pageIndex);
+      } else if (widthChanged) {
+        // Sidebar opened/closed or split screen resized: keep the page fitted,
+        // staying at the same place in the document.
+        final anchor = _toDoc(Offset(0, widget.topInset)).dy;
+        _scale = math.min(_viewport.width / (_docWidth + 48), 3.0);
+        _offset = Offset((_viewport.width - _docWidth * _scale) / 2, widget.topInset - anchor * _scale);
+      }
+      if (resized) _clamp();
+
+      _laidOutAs = c.viewMode;
+      if (c.pendingCenter case final p?) {
+        c.pendingCenter = null;
+        _ticker.stop();
+        _offset = _viewport.center(Offset.zero) - (_pageOrigin(c.pageIndex) + p) * _scale;
+        _clamp();
+      }
+      // Tell the minimap what part of the page is on screen.
+      final origin = _pageOrigin(c.pageIndex);
+      final seen = Rect.fromPoints(_toDoc(Offset.zero) - origin, _toDoc(_viewport.bottomRight(Offset.zero)) - origin);
+      if (c.viewRect.value != seen) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) c.viewRect.value = seen;
+        });
+      }
+
+      // Only build pages near the screen so long PDFs stay smooth.
+      final visible = Rect.fromPoints(_toDoc(Offset.zero), _toDoc(_viewport.bottomRight(Offset.zero)))
+          .inflate(math.max(_viewport.width, _viewport.height) / _scale * 0.6);
+      final pages = c.notebook.pages;
+      final children = <Widget>[];
+      for (var i = 0; i < pages.length; i++) {
+        if (!visible.overlaps(_pageRect(i))) continue;
+        final o = _pageOrigin(i);
+        children.add(Positioned(
+          left: o.dx,
+          top: o.dy,
+          child: _PageView(
+            key: ValueKey(pages[i].id),
+            page: pages[i],
+            c: c,
+            active: i == c.pageIndex,
+            assetsDir: widget.assetsDir,
+            eraserAt: i == c.pageIndex ? _eraserAt : null,
+          ),
+        ));
+      }
+
+      if (c.rulerOn) _rulerCenter ??= Offset(_viewport.width / 2, _viewport.height * 0.45);
+
+      return ClipRect(
+        child: Stack(children: [
+          Positioned.fill(
+              child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: _onDown,
+            onPointerHover: _onHover,
+            onPointerMove: _onMove,
+            onPointerUp: _onUp,
+            onPointerCancel: _onUp,
+            onPointerSignal: _onSignal,
+            child: ColoredBox(
+              color: context.pal.desk,
+              child: Stack(children: [
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  child: Transform(
+                    transform: Matrix4.identity()
+                      ..translateByDouble(_offset.dx, _offset.dy, 0, 1)
+                      ..scaleByDouble(_scale, _scale, 1, 1),
+                    child: SizedBox(
+                      width: _docWidth,
+                      height: _docHeight,
+                      child: Stack(clipBehavior: Clip.none, children: children),
+                    ),
+                  ),
+                ),
+              ]),
+            ),
+          )),
+          if (c.rulerOn && _rulerCenter != null) _buildRuler(),
+        ]),
+      );
+    });
+  }
+
+  double _rulerStartAngle = 0;
+
+  Widget _buildRuler() {
+    final rc = _rulerCenter!;
+    final len = _rulerLength;
+    return Positioned(
+      left: rc.dx - len / 2,
+      top: rc.dy - _rulerHeight / 2,
+      width: len,
+      height: _rulerHeight,
+      child: Transform.rotate(
+        angle: _rulerAngle,
+        child: GestureDetector(
+          onScaleStart: (_) => _rulerStartAngle = _rulerAngle,
+          onScaleUpdate: (d) => setState(() {
+            _rulerCenter = _rulerCenter! + d.focalPointDelta;
+            if (d.pointerCount > 1) _rulerAngle = _rulerStartAngle + d.rotation;
+          }),
+          onDoubleTap: () => setState(() => _rulerAngle = 0),
+          child: CustomPaint(painter: _RulerPainter(_rulerAngle)),
+        ),
+      ),
+    );
+  }
+}
+
+class _RulerPainter extends CustomPainter {
+  _RulerPainter(this.angle);
+  final double angle;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(10));
+    canvas.drawRRect(r.shift(const Offset(0, 4)), Paint()..color = const Color(0x22000000));
+    canvas.drawRRect(r, Paint()..color = const Color(0xE6F7F8FC));
+    canvas.drawRRect(
+        r,
+        Paint()
+          ..color = const Color(0xFFB8BED0)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2);
+    final tick = Paint()
+      ..color = const Color(0xFF5B6275)
+      ..strokeWidth = 1.2;
+    var n = 0;
+    for (double x = 12; x < size.width - 8; x += 10, n++) {
+      final h = n % 10 == 0 ? 22.0 : (n % 5 == 0 ? 15.0 : 9.0);
+      canvas.drawLine(Offset(x, 0), Offset(x, h), tick);
+      canvas.drawLine(Offset(x, size.height), Offset(x, size.height - h), tick);
+      if (n % 10 == 0 && n > 0) {
+        final tp = TextPainter(
+          text: TextSpan(
+              text: '${n ~/ 10}', style: const TextStyle(fontSize: 12, color: Color(0xFF5B6275), fontFamily: 'Roboto')),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(x - tp.width / 2, 24));
+      }
+    }
+    var deg = (angle * 180 / math.pi) % 180;
+    if (deg > 90) deg -= 180;
+    final label = TextPainter(
+      text: TextSpan(
+          text: '${deg.round().abs()}°',
+          style: const TextStyle(
+              fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFF4C5FD5), fontFamily: 'Roboto')),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    label.paint(canvas, Offset(size.width / 2 - label.width / 2, size.height / 2 - label.height / 2 + 6));
+  }
+
+  @override
+  bool shouldRepaint(_RulerPainter old) => old.angle != angle;
+}
+
+class _PageView extends StatelessWidget {
+  const _PageView({
+    super.key,
+    required this.page,
+    required this.c,
+    required this.active,
+    required this.assetsDir,
+    this.eraserAt,
+    this.hideTapes = false,
+    this.showZoomBox = true,
+    this.shadow = true,
+  });
+  final NotePage page;
+  final NotebookController c;
+  final bool active;
+  final String assetsDir;
+  final Offset? eraserAt;
+  final bool hideTapes, showZoomBox, shadow;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasImages = page.images.isNotEmpty;
+    return Container(
+      width: page.width,
+      height: page.height,
+      decoration: BoxDecoration(
+        color: Color(page.paperColor),
+        borderRadius: BorderRadius.circular(3),
+        boxShadow: shadow
+            ? const [
+                BoxShadow(color: Color(0x14000000), blurRadius: 24, offset: Offset(0, 8)),
+                BoxShadow(color: Color(0x1A000000), blurRadius: 3, offset: Offset(0, 1)),
+              ]
+            : null,
+      ),
+      child: Stack(children: [
+        Positioned.fill(
+          child: RepaintBoundary(
+            child: CustomPaint(painter: PaperPainter(page.paper, color: page.paperColor, background: !hasImages)),
+          ),
+        ),
+        for (final img in page.images)
+          Positioned(
+            left: img.x,
+            top: img.y,
+            width: img.width,
+            height: img.height,
+            child: _CroppedImage(item: img, file: File('$assetsDir/${img.file}')),
+          ),
+        for (final st in page.stickers)
+          Positioned(
+              left: st.x, top: st.y, child: StickerView(sticker: st, selected: active && c.selection.contains(st.id))),
+        for (final t in page.texts)
+          Positioned(
+            left: t.x,
+            top: t.y,
+            width: t.width,
+            child: active && t.id == c.editingTextId
+                ? _TextEditor(key: ValueKey(t.id), block: t, c: c)
+                : _TextView(block: t, selected: active && c.selection.contains(t.id), paper: page.paperColor),
+          ),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: InkPainter(
+                  strokes: page.strokes,
+                  selection: active ? c.selection : const {},
+                  version: c.rev,
+                  replayId: c.replayId,
+                  replayMs: c.replayMs,
+                )..paper = page.paperColor,
+              ),
+            ),
+          ),
+        ),
+        if (page.checked.isNotEmpty)
+          Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: CheckPainter(page)))),
+        if (page.tapes.isNotEmpty && !hideTapes)
+          Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: TapePainter(page.tapes, c.revealedTapes)))),
+        if (page.links.isNotEmpty)
+          Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: LinkPainter(page.links)))),
+        if (active)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: RepaintBoundary(
+               child: CustomPaint(
+                painter: OverlayPainter(
+                  repaint: c.liveTick,
+                  live: c.liveStroke,
+                  lasso: c.lassoPath,
+                  selectionBox: c.lassoPath.isEmpty ? c.selectionBounds : null,
+                  eraserAt: eraserAt,
+                  liveTape: c.liveTape,
+                  laser: c.laser,
+                  zoomBox: showZoomBox ? c.zoomBox : null,
+                  highlight: c.highlight,
+                ),
+               ),
+              ),
+            ),
+          ),
+      ]),
+    );
+  }
+}
+
+/// Shows the [cropTop, cropBottom] slice of an image file.
+class _CroppedImage extends StatelessWidget {
+  const _CroppedImage({required this.item, required this.file});
+  final ImageItem item;
+  final File file;
+
+  @override
+  Widget build(BuildContext context) {
+    final span = (item.cropBottom - item.cropTop).clamp(0.01, 1.0);
+    final fullH = item.height / span;
+    // Decode at about the size it is shown on this screen (a 2560 px Lenovo
+    // panel needs more than a phone), in steps so zooming reuses the cache.
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final want = (item.width * dpr * 1.1 / 256).ceil() * 256;
+    final image = Image.file(
+      file,
+      width: item.width,
+      height: fullH,
+      fit: BoxFit.fill,
+      cacheWidth: want.clamp(512, 2048),
+      gaplessPlayback: true,
+      filterQuality: FilterQuality.medium,
+      errorBuilder: (_, __, ___) => const ColoredBox(color: Color(0xFFF3F3F3)),
+    );
+    if (item.cropTop == 0 && item.cropBottom == 1) return image;
+    return ClipRect(
+      child: OverflowBox(
+        alignment: Alignment.topLeft,
+        minHeight: fullH,
+        maxHeight: fullH,
+        child: Transform.translate(offset: Offset(0, -item.cropTop * fullH), child: image),
+      ),
+    );
+  }
+}
+
+TextStyle _style(TextBlock t) => TextStyle(
+    fontSize: t.fontSize, color: Color(t.color), height: 1.35, fontWeight: t.bold ? FontWeight.w700 : FontWeight.w400);
+
+class _TextView extends StatelessWidget {
+  const _TextView({required this.block, required this.selected, this.paper = 0xFFFFFFFF});
+  final TextBlock block;
+  final bool selected;
+  final int paper;
+
+  @override
+  Widget build(BuildContext context) {
+    final box = Container(
+      padding: const EdgeInsets.all(4),
+      decoration:
+          selected ? BoxDecoration(color: const Color(0x142979FF), borderRadius: BorderRadius.circular(4)) : null,
+      child: Text(block.text, style: _style(block).copyWith(color: Color(inkOn(paper, block.color)))),
+    );
+    if (block.rotation == 0) return box;
+    return Transform.rotate(angle: block.rotation * math.pi / 180, child: box);
+  }
+}
+
+class _TextEditor extends StatefulWidget {
+  const _TextEditor({super.key, required this.block, required this.c});
+  final TextBlock block;
+  final NotebookController c;
+
+  @override
+  State<_TextEditor> createState() => _TextEditorState();
+}
+
+class _TextEditorState extends State<_TextEditor> {
+  late final TextEditingController _ctl = TextEditingController(text: widget.block.text);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.c.startTextEdit(widget.block);
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Format buttons can change the text (bullet points); keep the field in step.
+    if (_ctl.text != widget.block.text) {
+      _ctl.value = TextEditingValue(
+          text: widget.block.text, selection: TextSelection.collapsed(offset: widget.block.text.length));
+    }
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: const Color(0xFF2979FF), width: 1.5),
+        borderRadius: BorderRadius.circular(4),
+        color: Colors.white.withValues(alpha: 0.85),
+      ),
+      padding: const EdgeInsets.all(3),
+      child: TextField(
+        controller: _ctl,
+        autofocus: true,
+        maxLines: null,
+        style: _style(widget.block),
+        decoration: const InputDecoration.collapsed(hintText: 'Type here'),
+        onChanged: (v) {
+          // Keep a bulleted list going when Enter is pressed.
+          final before = widget.block.text;
+          if (widget.block.bullets && v.length == before.length + 1 && v.endsWith('\n')) {
+            v = '$v${TextBlock.bullet}';
+            _ctl.value = TextEditingValue(text: v, selection: TextSelection.collapsed(offset: v.length));
+          }
+          widget.c.updateText(widget.block.id, v);
+        },
+      ),
+    );
+  }
+}
+
+/// A sticker: an emoji, or a bold coloured label like "Exam!".
+class StickerView extends StatelessWidget {
+  const StickerView({super.key, required this.sticker, this.selected = false});
+  final Sticker sticker;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = sticker;
+    final b = s.bounds;
+    final Widget child = s.kind == 'label'
+        ? Container(
+            width: b.width,
+            height: b.height,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Color(s.color),
+              borderRadius: BorderRadius.circular(b.height / 2),
+              boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 6, offset: Offset(0, 3))],
+            ),
+            child: Text(s.value,
+                maxLines: 1,
+                style: TextStyle(fontSize: s.size * 0.62, fontWeight: FontWeight.w800, color: Colors.white, height: 1)),
+          )
+        : SizedBox(
+            width: b.width,
+            height: b.height,
+            child: FittedBox(child: Text(s.value, style: const TextStyle(fontSize: 100, height: 1.1))),
+          );
+    if (!selected) return child;
+    return DecoratedBox(
+      decoration: BoxDecoration(color: const Color(0x142979FF), borderRadius: BorderRadius.circular(8)),
+      child: child,
+    );
+  }
+}
+
+/// A page drawn read-only at a fixed width (sidebar thumbnails, flashcards).
+class PagePreview extends StatelessWidget {
+  const PagePreview(
+      {super.key,
+      required this.page,
+      required this.c,
+      required this.assetsDir,
+      required this.width,
+      this.hideTapes = false});
+  final NotePage page;
+  final NotebookController c;
+  final String assetsDir;
+  final double width;
+  final bool hideTapes;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: SizedBox(
+        width: width,
+        height: width * page.height / page.width,
+        child: FittedBox(
+          child: _PageView(page: page, c: c, active: false, assetsDir: assetsDir, hideTapes: hideTapes, shadow: false),
+        ),
+      ),
+    );
+  }
+}
+
+/// Part of a page ([rect], in page coordinates) scaled to [width].
+class PageRegion extends StatelessWidget {
+  const PageRegion(
+      {super.key,
+      required this.page,
+      required this.c,
+      required this.assetsDir,
+      required this.rect,
+      required this.width,
+      this.hideTapes = false});
+  final NotePage page;
+  final NotebookController c;
+  final String assetsDir;
+  final Rect rect;
+  final double width;
+  final bool hideTapes;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: SizedBox(
+        width: width,
+        height: width * rect.height / rect.width,
+        child: FittedBox(
+          child: ClipRect(
+            child: SizedBox(
+              width: rect.width,
+              height: rect.height,
+              child: OverflowBox(
+                alignment: Alignment.topLeft,
+                minWidth: page.width,
+                maxWidth: page.width,
+                minHeight: page.height,
+                maxHeight: page.height,
+                child: Transform.translate(
+                  offset: -rect.topLeft,
+                  child: _PageView(
+                      page: page, c: c, active: false, assetsDir: assetsDir, hideTapes: hideTapes, shadow: false),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The zoom writing window: a magnified strip of the page to write small
+/// text comfortably. Writing here lands inside the box on the page; when you
+/// reach the end of the box it moves on, like a typewriter.
+class ZoomWindow extends StatefulWidget {
+  const ZoomWindow({super.key, required this.c, required this.assetsDir});
+  final NotebookController c;
+  final String assetsDir;
+
+  @override
+  State<ZoomWindow> createState() => _ZoomWindowState();
+}
+
+class _ZoomWindowState extends State<ZoomWindow> {
+  NotebookController get c => widget.c;
+  int? _pointer;
+  double _k = 1;
+
+  Offset _toPage(Offset local) => c.zoomBox!.topLeft + local / _k;
+
+  @override
+  Widget build(BuildContext context) {
+    final box = c.zoomBox;
+    if (box == null) return const SizedBox.shrink();
+    return LayoutBuilder(builder: (context, cons) {
+      final w = cons.maxWidth;
+      _k = w / box.width;
+      final h = box.height * _k;
+      return Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (e) {
+          if (_pointer != null) return;
+          if (c.stylusOnly && e.kind == PointerDeviceKind.touch) return;
+          _pointer = e.pointer;
+          if (c.tool != Tool.pen && c.tool != Tool.highlighter) c.setTool(Tool.pen);
+          c.beginStroke(_toPage(e.localPosition), e.pressure);
+        },
+        onPointerMove: (e) {
+          if (e.pointer == _pointer) c.extendStroke(_toPage(e.localPosition), e.pressure);
+        },
+        onPointerUp: (e) {
+          if (e.pointer != _pointer) return;
+          _pointer = null;
+          c.endStroke();
+          if (e.localPosition.dx > w * 0.82) c.advanceZoomBox();
+        },
+        onPointerCancel: (e) {
+          if (e.pointer == _pointer) c.cancelStroke();
+          _pointer = null;
+        },
+        child: ClipRect(
+          child: SizedBox(
+            width: w,
+            height: h,
+            child: Stack(children: [
+              Positioned.fill(
+                child: FittedBox(
+                  fit: BoxFit.fill,
+                  child: ClipRect(
+                    child: SizedBox(
+                      width: box.width,
+                      height: box.height,
+                      child: OverflowBox(
+                        alignment: Alignment.topLeft,
+                        minWidth: c.page.width,
+                        maxWidth: c.page.width,
+                        minHeight: c.page.height,
+                        maxHeight: c.page.height,
+                        child: Transform.translate(
+                          offset: -box.topLeft,
+                          child: _PageView(
+                              page: c.page,
+                              c: c,
+                              active: true,
+                              assetsDir: widget.assetsDir,
+                              showZoomBox: false,
+                              shadow: false),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              // Margin guide: writing past it moves the box on.
+              Positioned(
+                left: w * 0.82,
+                top: 0,
+                bottom: 0,
+                child: Container(width: 2, color: const Color(0x334C5FD5)),
+              ),
+            ]),
+          ),
+        ),
+      );
+    });
+  }
+}

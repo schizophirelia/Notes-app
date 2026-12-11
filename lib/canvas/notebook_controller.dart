@@ -1,0 +1,1398 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui';
+
+import 'package:flutter/foundation.dart';
+
+import '../data/local_store.dart';
+import '../models/models.dart';
+import '../models/page_ops.dart';
+import 'painters.dart' show checkboxRects;
+import 'shapes.dart';
+import 'smoothing.dart';
+import '../search/handwriting.dart' show groupLines;
+
+enum Tool { pen, highlighter, eraser, lasso, text, tape, laser }
+
+/// How pages are laid out: one long scroll, two pages side by side, or a
+/// book you turn one page at a time.
+enum ViewMode { scroll, twoUp, book }
+
+/// A saved pen: tool, colour and width, one tap away in the toolbar.
+class PenPreset {
+  const PenPreset(this.highlighter, this.color, this.width, [this.style = StrokeTool.pen]);
+  final bool highlighter;
+  final int color;
+  final double width;
+  final StrokeTool style;
+
+  List<Object> toJson() => [highlighter, color, width, style.name];
+  static PenPreset fromJson(List<dynamic> j) => PenPreset(j[0] as bool, j[1] as int, (j[2] as num).toDouble(),
+      j.length > 3 ? StrokeTool.values.asNameMap()[j[3]] ?? StrokeTool.pen : StrokeTool.pen);
+
+  @override
+  bool operator ==(Object other) =>
+      other is PenPreset &&
+      other.highlighter == highlighter &&
+      other.color == color &&
+      other.width == width &&
+      other.style == style;
+  @override
+  int get hashCode => Object.hash(highlighter, color, width, style);
+}
+
+const List<int> kPalette = [
+  0xFF111111, // black
+  0xFF1E4FD8, // blue
+  0xFFD32F2F, // red
+  0xFF2E7D32, // green
+  0xFF7B1FA2, // purple
+  0xFFEF6C00, // orange
+];
+
+const List<int> kHighlighterPalette = [
+  0x66FFEB3B, // yellow
+  0x6681D4FA, // blue
+  0x66A5D6A7, // green
+  0x66F48FB1, // pink
+];
+
+/// All editing state for one open notebook: current tool, the page being
+/// edited, selection, and undo/redo (whole-page snapshots, so every kind of
+/// edit is undoable the same way).
+class NotebookController extends ChangeNotifier {
+  NotebookController(this.notebook, this.store);
+
+  /// Ticks while a stroke, lasso or laser is being drawn. Only the overlay
+  /// layer listens, so the rest of the screen is not rebuilt for every point.
+  final ValueNotifier<int> liveTick = ValueNotifier(0);
+  void _tick() => liveTick.value++;
+
+  /// Bumped on every real change; painters compare it to skip repaints.
+  int rev = 0;
+
+  @override
+  void notifyListeners() {
+    rev++;
+    super.notifyListeners();
+  }
+
+  final Notebook notebook;
+  final LocalStore store;
+
+  int pageIndex = 0;
+  NotePage get page => notebook.pages[pageIndex];
+
+  Tool tool = Tool.pen;
+  int penColor = kPalette[0];
+  double penWidth = 3;
+  int highlighterColor = kHighlighterPalette[0];
+  double highlighterWidth = 22;
+
+  /// When true only a stylus draws; fingers pan and zoom (palm rejection).
+  bool stylusOnly = false;
+
+  /// Stroke currently being drawn (not yet on the page).
+  Stroke? liveStroke;
+
+  /// Lasso polygon while drawing it.
+  List<Offset> lassoPath = [];
+
+  /// Selected item ids (strokes and text boxes) after a lasso.
+  Set<String> selection = {};
+
+  /// Text box currently open in the keyboard editor.
+  String? editingTextId;
+
+  /// History entries: a page snapshot ({'page': json}) or, for page
+  /// add/delete/import, the whole page list ({'pages': [json...]}).
+  final List<Map<String, dynamic>> _undoStack = [];
+  final List<Map<String, dynamic>> _redoStack = [];
+  Timer? _saveTimer;
+
+  /// Colours picked with the colour picker, newest first (kept in prefs).
+  List<int> customColors = [];
+  List<int> customHighlighterColors = [];
+
+  /// Saved pens shown in the toolbar.
+  List<PenPreset> presets = [];
+
+  /// Snap a stroke to a clean shape when the pen is held still at its end.
+  bool shapeSnap = true;
+
+  /// The ruler: when on, strokes that start along its edge come out straight.
+  bool rulerOn = false;
+
+  /// Revision tapes currently peeled back (not saved: tapes start hidden).
+  final Set<String> revealedTapes = {};
+
+  /// Tape rectangle being dragged out.
+  Rect? liveTape;
+
+  /// Laser pointer trail: points with the time they were drawn.
+  final List<(Offset, DateTime)> laser = [];
+  Timer? _laserTimer;
+
+  /// Lasso clipboard: copied items as JSON (strokes, texts, stickers, images).
+  /// Shared by every open notebook, so you can copy between notebooks (and
+  /// between the two sides of split screen).
+  static Map<String, List<Map<String, dynamic>>>? sharedClipboard;
+  static String? _clipFrom; // notebook the clipboard's pictures live in
+  Map<String, List<Map<String, dynamic>>>? get clipboard => sharedClipboard;
+  set clipboard(Map<String, List<Map<String, dynamic>>>? v) {
+    sharedClipboard = v;
+    _clipFrom = notebook.id;
+  }
+
+  /// Audio: the recording in progress (strokes get stamped with its time).
+  String? recordingId;
+  DateTime? recordingStartedAt;
+
+  /// When on, tapping ink written during a recording plays that moment.
+  bool tapToPlay = false;
+
+  /// A spot on the active page to flash (search results).
+  Rect? highlight;
+
+  /// Replay: while a recording plays, ink written after [replayMs] is faded.
+  String? replayId;
+  int replayMs = 0;
+
+  /// Zoom writing window: the box on the active page shown magnified.
+  Rect? zoomBox;
+
+  /// Called when a shape snaps, so the canvas can give feedback.
+  VoidCallback? onShapeSnapped;
+
+  /// Set by the canvas so page jumps scroll there.
+  void Function(int index)? onJumpToPage;
+  VoidCallback? onFitWidth;
+
+  bool get canUndo => _undoStack.isNotEmpty;
+  bool get canRedo => _redoStack.isNotEmpty;
+
+  // ---- history -----------------------------------------------------------
+
+  /// Call before any change to the current page.
+  void checkpoint() => _push(_undoStack, {'page': page.toJson()}, clearRedo: true);
+
+  /// Call before adding, removing or reordering pages.
+  void checkpointPages() => _push(_undoStack, _allPages(), clearRedo: true);
+
+  Map<String, dynamic> _allPages() => {
+        'pages': [for (final p in notebook.pages) p.toJson()],
+        'index': pageIndex,
+      };
+
+  void _push(List<Map<String, dynamic>> stack, Map<String, dynamic> e, {bool clearRedo = false}) {
+    stack.add(e);
+    if (stack.length > 100) stack.removeAt(0);
+    if (clearRedo) _redoStack.clear();
+  }
+
+  /// Restores [e] and returns the entry that undoes the restore.
+  Map<String, dynamic> _restore(Map<String, dynamic> e) {
+    if (e['pages'] != null) {
+      final inverse = _allPages();
+      notebook.pages = [for (final j in e['pages'] as List) NotePage.fromJson(j as Map<String, dynamic>)];
+      pageIndex = (e['index'] as int).clamp(0, notebook.pages.length - 1);
+      return inverse;
+    }
+    final json = e['page'] as Map<String, dynamic>;
+    final i = notebook.pages.indexWhere((p) => p.id == json['id']);
+    if (i < 0) return e;
+    final inverse = {'page': notebook.pages[i].toJson()};
+    notebook.pages[i] = NotePage.fromJson(json);
+    pageIndex = i;
+    return inverse;
+  }
+
+  void _replacePage(Map<String, dynamic> json) {
+    notebook.pages[pageIndex] = NotePage.fromJson(json);
+  }
+
+  void undo() {
+    if (!canUndo) return;
+    _push(_redoStack, _restore(_undoStack.removeLast()));
+    selection = {};
+    editingTextId = null;
+    changed();
+  }
+
+  void redo() {
+    if (!canRedo) return;
+    _push(_undoStack, _restore(_redoStack.removeLast()));
+    selection = {};
+    changed();
+  }
+
+  /// Notify listeners and save a moment later (debounced autosave).
+  void changed({bool save = true}) {
+    notifyListeners();
+    if (!save) return;
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 600), flush);
+  }
+
+  Future<void> flush() async {
+    _saveTimer?.cancel();
+    await store.save(notebook);
+  }
+
+  @override
+  void dispose() {
+    _saveTimer?.cancel();
+    _holdTimer?.cancel();
+    _laserTimer?.cancel();
+    liveTick.dispose();
+    store.save(notebook);
+    super.dispose();
+  }
+
+  // ---- saved pens and colours --------------------------------------------------
+
+  Future<void> loadPenPrefs() async {
+    final p = await store.loadPrefs();
+    customColors = [for (final c in p['customColors'] as List? ?? []) c as int];
+    customHighlighterColors = [for (final c in p['customHighlighterColors'] as List? ?? []) c as int];
+    presets = [for (final j in p['penPresets'] as List? ?? []) PenPreset.fromJson(j as List)];
+    shapeSnap = p['shapeSnap'] as bool? ?? true;
+    smoothing = (p['smoothing'] as int? ?? 1).clamp(0, 2);
+    if (p['stylusOnly'] case final bool v) {
+      stylusOnly = v;
+      _stylusChosen = true;
+    }
+    penStyle = StrokeTool.values.asNameMap()[p['penStyle']] ?? StrokeTool.pen;
+    if (!penStyle.isInk) penStyle = StrokeTool.pen;
+    notifyListeners();
+  }
+
+  Future<void> _savePenPrefs() async {
+    final p = await store.loadPrefs();
+    p['customColors'] = customColors;
+    p['customHighlighterColors'] = customHighlighterColors;
+    p['penPresets'] = [for (final x in presets) x.toJson()];
+    p['shapeSnap'] = shapeSnap;
+    p['smoothing'] = smoothing;
+    p['penStyle'] = penStyle.name;
+    if (_stylusChosen) p['stylusOnly'] = stylusOnly;
+    await store.savePrefs(p);
+  }
+
+  /// Adds a colour from the picker and makes it current.
+  void addCustomColor(int color) {
+    final hl = tool == Tool.highlighter;
+    final list = hl ? customHighlighterColors : customColors;
+    final c = hl ? (color & 0x00FFFFFF) | 0x66000000 : color | 0xFF000000;
+    list
+      ..remove(c)
+      ..insert(0, c);
+    if (list.length > 6) list.removeLast();
+    setColor(c);
+    _savePenPrefs();
+  }
+
+  PenPreset get currentPen => tool == Tool.highlighter
+      ? PenPreset(true, highlighterColor, highlighterWidth)
+      : PenPreset(false, penColor, penWidth, penStyle);
+
+  /// Ballpoint, fountain or pencil for new ink. With ink selected, it also
+  /// changes the selected strokes.
+  StrokeTool penStyle = StrokeTool.pen;
+
+  /// Handwriting smoothing: 0 off, 1 light, 2 strong.
+  int smoothing = 1;
+
+  ViewMode viewMode = ViewMode.scroll;
+
+  /// The visible part of the current page, in page units (for the minimap).
+  final viewRect = ValueNotifier<Rect?>(null);
+
+  /// Set by the minimap: the canvas centres this page point, then clears it.
+  Offset? pendingCenter;
+
+  void centerOn(Offset pagePoint) {
+    pendingCenter = pagePoint;
+    notifyListeners();
+  }
+
+  /// Whiteboards grow when you write near the right or bottom edge.
+  void _growWhiteboard(Rect b) {
+    if (!notebook.whiteboard) return;
+    const margin = 400.0, step = 1200.0;
+    var grew = false;
+    if (b.right > page.width - margin) {
+      page.width += step;
+      grew = true;
+    }
+    if (b.bottom > page.height - margin) {
+      page.height += step;
+      grew = true;
+    }
+    if (grew) notifyListeners();
+  }
+
+  void setViewMode(ViewMode m) {
+    viewMode = m;
+    notifyListeners();
+  }
+
+  void setPenStyle(StrokeTool style) {
+    if (!style.isInk) return;
+    penStyle = style;
+    if (selection.isNotEmpty) {
+      checkpoint();
+      for (final s in page.strokes) {
+        if (selection.contains(s.id) && s.tool.isInk) s.tool = style;
+      }
+      changed();
+    } else if (tool != Tool.pen) {
+      tool = Tool.pen;
+    }
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  void cycleSmoothing() {
+    smoothing = (smoothing + 1) % 3;
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  /// Makes the selected ink thicker (factor > 1) or thinner.
+  void scaleSelectionWidth(double factor) {
+    if (selection.isEmpty) return;
+    checkpoint();
+    for (final s in page.strokes) {
+      if (selection.contains(s.id)) s.width = (s.width * factor).clamp(0.6, 60.0);
+    }
+    changed();
+  }
+
+  /// Sets the selected ink to one thickness.
+  void setSelectionWidth(double w) {
+    if (selection.isEmpty) return;
+    checkpoint();
+    for (final s in page.strokes) {
+      if (selection.contains(s.id) && s.tool.isInk) s.width = w;
+    }
+    changed();
+  }
+
+  void savePreset() {
+    final p = currentPen;
+    if (presets.contains(p)) return;
+    presets.add(p);
+    if (presets.length > 6) presets.removeAt(0);
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  void removePreset(PenPreset p) {
+    presets.remove(p);
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  void usePreset(PenPreset p) {
+    if (p.highlighter) {
+      tool = Tool.highlighter;
+      highlighterColor = p.color;
+      highlighterWidth = p.width;
+    } else {
+      tool = Tool.pen;
+      penColor = p.color;
+      penWidth = p.width;
+      penStyle = p.style;
+    }
+    selection = {};
+    notifyListeners();
+  }
+
+  void toggleShapeSnap() {
+    shapeSnap = !shapeSnap;
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  void toggleRuler() {
+    rulerOn = !rulerOn;
+    notifyListeners();
+  }
+
+  // ---- tools -------------------------------------------------------------
+
+  void setTool(Tool t) {
+    tool = t;
+    if (t != Tool.lasso) selection = {};
+    if (t != Tool.text) editingTextId = null;
+    notifyListeners();
+  }
+
+  void setColor(int c) {
+    if (tool == Tool.highlighter) {
+      highlighterColor = c;
+    } else {
+      penColor = c;
+      if (tool != Tool.pen) tool = Tool.pen;
+    }
+    if (selection.isNotEmpty) recolorSelection(c);
+    notifyListeners();
+  }
+
+  void setWidth(double w) {
+    if (selection.isNotEmpty) {
+      setSelectionWidth(w);
+      return;
+    }
+    if (tool == Tool.highlighter) {
+      highlighterWidth = w;
+    } else {
+      penWidth = w;
+    }
+    notifyListeners();
+  }
+
+  void toggleStylusOnly() {
+    stylusOnly = !stylusOnly;
+    _stylusChosen = true;
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  /// Whether the person has picked fingers-draw or pen-only themselves.
+  bool _stylusChosen = false;
+
+  /// Called when this tablet's pen is first seen. Unless the person chose
+  /// otherwise, fingers switch to scroll-and-zoom only (palm rejection).
+  /// Returns true when that switch happened, so the screen can say so.
+  bool penDetected() {
+    if (_stylusChosen || stylusOnly) return false;
+    stylusOnly = true;
+    _stylusChosen = true;
+    notifyListeners();
+    _savePenPrefs();
+    return true;
+  }
+
+  // ---- drawing -----------------------------------------------------------
+
+  Timer? _holdTimer;
+  bool _snapped = false;
+
+  /// Straight-edge constraint for the stroke being drawn (from the ruler).
+  (Offset, Offset)? strokeGuide;
+
+  void beginStroke(Offset p, double pressure, {(Offset, Offset)? guide}) {
+    final hl = tool == Tool.highlighter;
+    strokeGuide = guide;
+    _snapped = false;
+    final start = guide == null ? p : _project(p, guide);
+    liveStroke = Stroke(
+      points: [InkPoint(start.dx, start.dy, pressure)],
+      color: hl ? highlighterColor : penColor,
+      width: hl ? highlighterWidth : penWidth,
+      tool: hl ? StrokeTool.highlighter : penStyle,
+      audioId: recordingId,
+      audioMs: recordingStartedAt == null ? null : DateTime.now().difference(recordingStartedAt!).inMilliseconds,
+    );
+    _armHold();
+    notifyListeners();
+  }
+
+  static Offset _project(Offset p, (Offset, Offset) line) {
+    final (a, b) = line;
+    final ab = b - a;
+    final len2 = ab.dx * ab.dx + ab.dy * ab.dy;
+    if (len2 == 0) return a;
+    final t = ((p - a).dx * ab.dx + (p - a).dy * ab.dy) / len2;
+    return a + ab * t;
+  }
+
+  void extendStroke(Offset p, double pressure) {
+    final s = liveStroke;
+    if (s == null || _snapped) return;
+    final q = strokeGuide == null ? p : _project(p, strokeGuide!);
+    final last = s.points.last;
+    if ((Offset(last.x, last.y) - q).distance < 0.8) return; // skip jitter
+    s.points.add(InkPoint(q.dx, q.dy, pressure));
+    if (strokeGuide == null) _armHold();
+    _tick();
+  }
+
+  /// Holding the pen still for a moment at the end of a stroke turns it
+  /// into a clean line, circle, rectangle, triangle or polygon.
+  void _armHold() {
+    _holdTimer?.cancel();
+    if (!shapeSnap || tool != Tool.pen) return;
+    _holdTimer = Timer(const Duration(milliseconds: 550), () {
+      final s = liveStroke;
+      if (s == null || s.points.length < 6) return;
+      final shape = recognizeShape([for (final p in s.points) p.offset]);
+      if (shape == null) return;
+      final pr = s.points.map((p) => p.pressure).reduce((a, b) => a + b) / s.points.length;
+      s.points = [for (final o in shape) InkPoint(o.dx, o.dy, pr)];
+      _snapped = true;
+      onShapeSnapped?.call();
+      notifyListeners();
+    });
+  }
+
+  void cancelStroke() {
+    _holdTimer?.cancel();
+    liveStroke = null;
+    notifyListeners();
+  }
+
+  void endStroke() {
+    _holdTimer?.cancel();
+    final guided = strokeGuide != null;
+    strokeGuide = null;
+    final s = liveStroke;
+    liveStroke = null;
+    if (s == null) return;
+    if (s.tool.isInk && _isTap(s) && toggleCheckboxAt(s.points.first.offset)) {
+      notifyListeners();
+      return; // a tap on a to-do box ticks it instead of leaving a dot
+    }
+    if (!_snapped && !guided && smoothing > 0) s.points = smoothInk(s.points, smoothing);
+    if (s.points.length == 1) {
+      final p = s.points.first; // a tap makes a dot
+      s.points.add(InkPoint(p.x + 0.1, p.y + 0.1, p.pressure));
+    }
+    checkpoint();
+    page.strokes.add(s);
+    _growWhiteboard(s.bounds);
+    changed();
+  }
+
+  static bool _isTap(Stroke s) {
+    final b = s.bounds;
+    return b.width < 8 && b.height < 8 && s.points.length < 8;
+  }
+
+  /// Ticks or unticks the to-do box under [p]. False if there is none.
+  bool toggleCheckboxAt(Offset p) {
+    final boxes = checkboxRects(page.paper, Size(page.width, page.height));
+    for (final (i, r) in boxes.indexed) {
+      if (!r.inflate(10).contains(p)) continue;
+      checkpoint();
+      page.checked.contains(i) ? page.checked.remove(i) : page.checked.add(i);
+      changed();
+      return true;
+    }
+    return false;
+  }
+
+  // ---- eraser (whole-stroke) ----------------------------------------------
+
+  bool _erasing = false;
+
+  void eraseAt(Offset p, {double radius = 14}) {
+    final hit = <Stroke>[];
+    for (final s in page.strokes) {
+      if (!s.bounds.inflate(radius).contains(p)) continue;
+      final pts = s.points;
+      for (var i = 0; i < pts.length; i++) {
+        final a = pts[i].offset;
+        final b = i + 1 < pts.length ? pts[i + 1].offset : a;
+        if (_distToSegment(p, a, b) <= radius + s.width / 2) {
+          hit.add(s);
+          break;
+        }
+      }
+    }
+    final stickers = page.stickers.where((s) => s.bounds.contains(p)).toList();
+    if (hit.isEmpty && stickers.isEmpty) return;
+    if (!_erasing) {
+      checkpoint(); // one undo step per eraser gesture
+      _erasing = true;
+    }
+    page.strokes.removeWhere(hit.contains);
+    page.stickers.removeWhere(stickers.contains);
+    changed();
+  }
+
+  void endErase() => _erasing = false;
+
+  static double _distToSegment(Offset p, Offset a, Offset b) {
+    final ab = b - a;
+    final len2 = ab.dx * ab.dx + ab.dy * ab.dy;
+    if (len2 == 0) return (p - a).distance;
+    var t = ((p - a).dx * ab.dx + (p - a).dy * ab.dy) / len2;
+    t = t.clamp(0.0, 1.0);
+    return (p - (a + ab * t)).distance;
+  }
+
+  // ---- lasso -------------------------------------------------------------
+
+  Iterable<ImageItem> get _freeImages => page.images.where((i) => !i.locked);
+
+  Rect? get selectionBounds {
+    if (selection.isEmpty) return null;
+    Rect? r;
+    void add(Rect b) => r = r == null ? b : r!.expandToInclude(b);
+    for (final s in page.strokes) {
+      if (selection.contains(s.id)) add(s.bounds);
+    }
+    for (final t in page.texts) {
+      if (selection.contains(t.id)) add(t.bounds);
+    }
+    for (final s in page.stickers) {
+      if (selection.contains(s.id)) add(s.bounds);
+    }
+    for (final i in _freeImages) {
+      if (selection.contains(i.id)) add(i.bounds);
+    }
+    return r;
+  }
+
+  /// The resize handle sits on the bottom-right corner of the selection box.
+  Offset? get resizeHandle {
+    final b = selectionBounds;
+    return b?.inflate(8).bottomRight;
+  }
+
+  void beginLasso(Offset p) {
+    lassoPath = [p];
+    selection = {};
+    notifyListeners();
+  }
+
+  void extendLasso(Offset p) {
+    lassoPath.add(p);
+    _tick();
+  }
+
+  void endLasso() {
+    if (lassoPath.length > 2) {
+      final poly = Path()..addPolygon(lassoPath, true);
+      final sel = <String>{};
+      for (final s in page.strokes) {
+        // Selected if most of its points fall inside the loop.
+        final inside = s.points.where((pt) => poly.contains(pt.offset)).length;
+        if (inside >= s.points.length * 0.6) sel.add(s.id);
+      }
+      for (final t in page.texts) {
+        if (poly.contains(t.bounds.center)) sel.add(t.id);
+      }
+      for (final s in page.stickers) {
+        if (poly.contains(s.bounds.center)) sel.add(s.id);
+      }
+      for (final i in _freeImages) {
+        if (poly.contains(i.bounds.center)) sel.add(i.id);
+      }
+      selection = sel;
+    }
+    lassoPath = [];
+    notifyListeners();
+  }
+
+  bool _moving = false;
+
+  void moveSelection(Offset delta) {
+    if (selection.isEmpty) return;
+    if (!_moving) {
+      checkpoint();
+      _moving = true;
+    }
+    for (final s in page.strokes) {
+      if (selection.contains(s.id)) s.translate(delta.dx, delta.dy);
+    }
+    for (final t in page.texts) {
+      if (selection.contains(t.id)) {
+        t.x += delta.dx;
+        t.y += delta.dy;
+      }
+    }
+    for (final s in page.stickers) {
+      if (selection.contains(s.id)) {
+        s.x += delta.dx;
+        s.y += delta.dy;
+      }
+    }
+    for (final i in _freeImages) {
+      if (selection.contains(i.id)) {
+        i.x += delta.dx;
+        i.y += delta.dy;
+      }
+    }
+    changed(save: false);
+  }
+
+  // Resize: scale the selection about its top-left corner. The originals are
+  // kept so repeated small drags don't accumulate rounding.
+  Map<String, dynamic>? _resizeFrom;
+  Rect? _resizeBox;
+
+  void beginResize() {
+    _resizeBox = selectionBounds;
+    if (_resizeBox == null) return;
+    checkpoint();
+    _resizeFrom = page.toJson();
+  }
+
+  void resizeTo(Offset p) {
+    final box = _resizeBox, from = _resizeFrom;
+    if (box == null || from == null) return;
+    final anchor = box.topLeft;
+    final f = ((p - anchor).distance / (box.bottomRight - anchor).distance).clamp(0.15, 8.0);
+    final orig = NotePage.fromJson(from);
+    page.strokes = [
+      for (final s in orig.strokes)
+        if (selection.contains(s.id)) (s..scaleAbout(anchor, f)) else s
+    ];
+    page.texts = [
+      for (final t in orig.texts)
+        if (selection.contains(t.id))
+          (t
+            ..x = anchor.dx + (t.x - anchor.dx) * f
+            ..y = anchor.dy + (t.y - anchor.dy) * f
+            ..width = t.width * f
+            ..fontSize = (t.fontSize * f).clamp(6, 200).toDouble())
+        else
+          t
+    ];
+    page.stickers = [
+      for (final s in orig.stickers)
+        if (selection.contains(s.id))
+          (s
+            ..x = anchor.dx + (s.x - anchor.dx) * f
+            ..y = anchor.dy + (s.y - anchor.dy) * f
+            ..size = s.size * f)
+        else
+          s
+    ];
+    page.images = [
+      for (final i in orig.images)
+        if (selection.contains(i.id))
+          (i
+            ..x = anchor.dx + (i.x - anchor.dx) * f
+            ..y = anchor.dy + (i.y - anchor.dy) * f
+            ..width = i.width * f
+            ..height = i.height * f)
+        else
+          i
+    ];
+    changed(save: false);
+  }
+
+  void endResize() {
+    _resizeFrom = null;
+    _resizeBox = null;
+    changed();
+  }
+
+  Map<String, List<Map<String, dynamic>>> _selectedJson() => {
+        'strokes': [for (final s in page.strokes) if (selection.contains(s.id)) s.toJson()],
+        'texts': [for (final t in page.texts) if (selection.contains(t.id)) t.toJson()],
+        'stickers': [for (final s in page.stickers) if (selection.contains(s.id)) s.toJson()],
+        'images': [for (final i in _freeImages) if (selection.contains(i.id)) i.toJson()],
+      };
+
+  void _removeSelected() {
+    page.strokes.removeWhere((s) => selection.contains(s.id));
+    page.texts.removeWhere((t) => selection.contains(t.id));
+    page.stickers.removeWhere((s) => selection.contains(s.id));
+    page.images.removeWhere((i) => !i.locked && selection.contains(i.id));
+  }
+
+  /// Adds copies of [items] to [target] (fresh ids, shifted by [offset]) and
+  /// returns the new ids.
+  Set<String> _addItems(NotePage target, Map<String, List<Map<String, dynamic>>> items, Offset offset) {
+    final ids = <String>{};
+    Map<String, dynamic> fresh(Map<String, dynamic> j) {
+      final id = newId();
+      ids.add(id);
+      return {...j, 'id': id};
+    }
+
+    for (final j in items['strokes'] ?? const []) {
+      target.strokes.add(Stroke.fromJson(fresh(j))..translate(offset.dx, offset.dy));
+    }
+    for (final j in items['texts'] ?? const []) {
+      final t = TextBlock.fromJson(fresh(j));
+      target.texts.add(t
+        ..x += offset.dx
+        ..y += offset.dy);
+    }
+    for (final j in items['stickers'] ?? const []) {
+      final s = Sticker.fromJson(fresh(j));
+      target.stickers.add(s
+        ..x += offset.dx
+        ..y += offset.dy);
+    }
+    for (final j in items['images'] ?? const []) {
+      final i = ImageItem.fromJson(fresh(j));
+      target.images.add(i
+        ..x += offset.dx
+        ..y += offset.dy);
+    }
+    return ids;
+  }
+
+  void copySelection() {
+    if (selection.isEmpty) return;
+    clipboard = _selectedJson();
+    notifyListeners();
+  }
+
+  void cutSelection() {
+    if (selection.isEmpty) return;
+    clipboard = _selectedJson();
+    checkpoint();
+    _removeSelected();
+    selection = {};
+    changed();
+  }
+
+  /// Pastes the clipboard on the current page, nudged so it's visible as a copy.
+  void paste() {
+    final clip = clipboard;
+    if (clip == null) return;
+    // Pictures copied from another notebook: bring their files along.
+    if (_clipFrom != null && _clipFrom != notebook.id) {
+      for (final j in clip['images'] ?? const <Map<String, dynamic>>[]) {
+        final name = j['file'] as String;
+        final src = store.assetFile(_clipFrom!, name);
+        final dst = store.assetFile(notebook.id, name);
+        try {
+          if (src.existsSync() && !dst.existsSync()) {
+            dst.parent.createSync(recursive: true);
+            src.copySync(dst.path);
+          }
+        } catch (_) {}
+      }
+    }
+    checkpoint();
+    tool = Tool.lasso;
+    selection = _addItems(page, clip, const Offset(30, 30));
+    changed();
+  }
+
+  /// Snips the lassoed area of the page (PDF text, diagrams, ink, all of it)
+  /// into a picture on the clipboard, ready to paste into any notebook.
+  Future<bool> snipSelection(Future<Uint8List?> Function(NotePage page, Rect area) renderArea) async {
+    final b = selectionBounds;
+    if (b == null || b.width < 4 || b.height < 4) return false;
+    final area = b.inflate(4).intersect(Offset.zero & Size(page.width, page.height));
+    final png = await renderArea(page, area);
+    if (png == null) return false;
+    final file = await store.addAsset(notebook.id, png, 'png');
+    clipboard = {
+      'images': [
+        ImageItem(file: file, x: area.left, y: area.top, width: area.width, height: area.height, locked: false).toJson()
+      ],
+    };
+    selection = {};
+    notifyListeners();
+    return true;
+  }
+
+  void duplicateSelection() {
+    if (selection.isEmpty) return;
+    checkpoint();
+    selection = _addItems(page, _selectedJson(), const Offset(30, 30));
+    changed();
+  }
+
+  /// Moves the selected items to page [target] (same position), and goes there.
+  void moveSelectionToPage(int target) {
+    if (selection.isEmpty || target == pageIndex || target < 0 || target >= notebook.pages.length) return;
+    checkpointPages();
+    final items = _selectedJson();
+    _removeSelected();
+    final ids = _addItems(notebook.pages[target], items, Offset.zero);
+    goToPage(target);
+    tool = Tool.lasso;
+    selection = ids;
+    changed();
+  }
+
+  /// Links the selected area to [pageId] (in [notebookId], or this notebook).
+  void linkSelection({required String pageId, String? notebookId, required String label}) {
+    final b = selectionBounds;
+    if (b == null) return;
+    checkpoint();
+    page.links.add(PageLink(rect: b.inflate(6), pageId: pageId, notebookId: notebookId, label: label));
+    selection = {};
+    changed();
+  }
+
+  PageLink? linkAt(Offset p) {
+    for (final l in page.links.reversed) {
+      if (l.rect.inflate(4).contains(p) || linkChipRect(l).contains(p)) return l;
+    }
+    return null;
+  }
+
+  /// The little "go to" chip drawn at a link's top-right corner.
+  static Rect linkChipRect(PageLink l) => Rect.fromCircle(center: Offset(l.rect.right + 2, l.rect.top), radius: 24);
+
+  /// Opens writing room at [y] on this page: everything below moves down,
+  /// and a worksheet picture crossing the line is split in two.
+  void insertSpaceAt(double y, {double height = 320}) {
+    checkpoint();
+    insertSpace(page, y.clamp(0, page.height), height);
+    changed();
+  }
+
+  void deleteLink(String id) {
+    checkpoint();
+    page.links.removeWhere((l) => l.id == id);
+    changed();
+  }
+
+  void endMove() {
+    if (_moving) changed();
+    _moving = false;
+  }
+
+  void deleteSelection() {
+    if (selection.isEmpty) return;
+    checkpoint();
+    _removeSelected();
+    selection = {};
+    changed();
+  }
+
+  void recolorSelection(int color) {
+    checkpoint();
+    for (final s in page.strokes) {
+      if (selection.contains(s.id) && s.tool.isInk) s.color = color;
+    }
+    for (final t in page.texts) {
+      if (selection.contains(t.id)) t.color = color;
+    }
+    changed();
+  }
+
+  void clearSelection() {
+    selection = {};
+    notifyListeners();
+  }
+
+  // ---- text boxes --------------------------------------------------------
+
+  TextBlock? textAt(Offset p) {
+    for (final t in page.texts.reversed) {
+      if (t.bounds.inflate(6).contains(p)) return t;
+    }
+    return null;
+  }
+
+  void tapText(Offset p) {
+    final existing = textAt(p);
+    if (existing != null) {
+      editingTextId = existing.id;
+    } else {
+      checkpoint();
+      final t = TextBlock(
+          x: p.dx, y: p.dy - 14, width: (page.width - p.dx - 40).clamp(160, 700).toDouble(), color: penColor);
+      page.texts.add(t);
+      editingTextId = t.id;
+      changed();
+    }
+    notifyListeners();
+  }
+
+  String? _textBefore;
+
+  TextBlock? get editingText => page.texts.where((t) => t.id == editingTextId).firstOrNull;
+
+  /// Text boxes the format buttons act on: the open one, else selected ones.
+  List<TextBlock> get _formatTargets {
+    final e = editingText;
+    if (e != null) return [e];
+    return page.texts.where((t) => selection.contains(t.id)).toList();
+  }
+
+  bool get canFormatText => _formatTargets.isNotEmpty;
+
+  /// Size, bold, bullet points and rotation for text boxes.
+  void formatText({double? sizeBy, bool toggleBold = false, bool toggleBullets = false, double? rotateBy}) {
+    final targets = _formatTargets;
+    if (targets.isEmpty) return;
+    if (editingTextId == null) checkpoint();
+    for (final t in targets) {
+      if (sizeBy != null) t.fontSize = (t.fontSize + sizeBy).clamp(8.0, 96.0);
+      if (toggleBold) t.bold = !t.bold;
+      if (rotateBy != null) {
+        t.rotation = (t.rotation + rotateBy) % 360;
+        if (t.rotation.abs() < 0.5) t.rotation = 0;
+      }
+      if (toggleBullets) {
+        final on = t.bullets;
+        t.text = [
+          for (final l in t.text.split('\n'))
+            on
+                ? (l.startsWith(TextBlock.bullet) ? l.substring(TextBlock.bullet.length) : l)
+                : (l.isEmpty ? l : '${TextBlock.bullet}$l'),
+        ].join('\n');
+        if (!on && t.text.isEmpty) t.text = TextBlock.bullet;
+      }
+    }
+    changed();
+  }
+
+  /// Reads the selected handwriting and replaces it with a typed text box,
+  /// one line of text per line of writing. Returns the text, or null if
+  /// nothing could be read.
+  static List<List<Stroke>> groupLinesForText(List<Stroke> s) => groupLines(s);
+
+  /// Reads the selected handwriting (and any selected typed text) as text.
+  Future<String> readSelection(Future<String> Function(List<Stroke>) recognize) async {
+    final ink = page.strokes.where((s) => selection.contains(s.id) && s.tool.isInk).toList();
+    final out = <String>[
+      for (final t in page.texts)
+        if (selection.contains(t.id)) t.text.replaceAll(TextBlock.bullet, '')
+    ];
+    for (final line in groupLinesForText(ink)) {
+      final t = (await recognize(line)).trim();
+      if (t.isNotEmpty) out.add(t);
+    }
+    return out.join('\n');
+  }
+
+  Future<String?> convertSelectionToText(Future<String> Function(List<Stroke>) recognize) async {
+    final ink = page.strokes.where((s) => selection.contains(s.id) && s.tool.isInk).toList();
+    if (ink.isEmpty) return null;
+    final lines = <String>[];
+    var box = ink.first.bounds;
+    for (final s in ink) {
+      box = box.expandToInclude(s.bounds);
+    }
+    for (final line in groupLinesForText(ink)) {
+      final t = (await recognize(line)).trim();
+      if (t.isNotEmpty) lines.add(t);
+    }
+    if (lines.isEmpty) return null;
+    final lineH = box.height / lines.length;
+    final size = (lineH / 1.6).clamp(12.0, 64.0);
+    checkpoint();
+    final ids = ink.map((s) => s.id).toSet();
+    page.strokes.removeWhere((s) => ids.contains(s.id));
+    final t = TextBlock(
+        x: box.left, y: box.top, width: math.max(box.width + 40, 120), text: lines.join('\n'), fontSize: size, color: ink.first.color);
+    page.texts.add(t);
+    selection = {t.id};
+    changed();
+    return t.text;
+  }
+
+  void startTextEdit(TextBlock t) => _textBefore = t.text;
+
+  void updateText(String id, String text) {
+    final t = page.texts.where((t) => t.id == id).firstOrNull;
+    if (t == null) return;
+    t.text = text;
+    changed();
+  }
+
+  /// Closes the editor. Empty boxes are removed; a changed box gets one undo step.
+  void finishTextEdit() {
+    final id = editingTextId;
+    editingTextId = null;
+    final t = page.texts.where((t) => t.id == id).firstOrNull;
+    if (t != null) {
+      if (t.text.trim().isEmpty) {
+        page.texts.remove(t);
+      } else if (_textBefore != null && _textBefore != t.text) {
+        final now = page.toJson();
+        t.text = _textBefore!;
+        checkpoint();
+        _replacePage(now);
+      }
+    }
+    _textBefore = null;
+    changed();
+  }
+
+  // ---- pages -------------------------------------------------------------
+
+  /// Makes page [i] the one tools act on (the canvas calls this on touch).
+  void activatePage(int i) {
+    if (i == pageIndex || i < 0 || i >= notebook.pages.length) return;
+    if (editingTextId != null) finishTextEdit();
+    pageIndex = i;
+    selection = {};
+  }
+
+  void goToPage(int i) {
+    if (i < 0 || i >= notebook.pages.length) return;
+    activatePage(i);
+    onJumpToPage?.call(i);
+    notifyListeners();
+  }
+
+  void addPage({PaperStyle? paper}) {
+    checkpointPages();
+    final p = notebook.design.newPage();
+    if (paper != null) p.paper = paper;
+    notebook.pages.insert(pageIndex + 1, p);
+    changed();
+    goToPage(pageIndex + 1);
+  }
+
+  void insertPages(List<NotePage> pages) {
+    if (pages.isEmpty) return;
+    checkpointPages();
+    notebook.pages.insertAll(pageIndex + 1, pages);
+    changed();
+    goToPage(pageIndex + 1);
+  }
+
+  void deletePage() {
+    checkpointPages();
+    if (notebook.pages.length == 1) {
+      notebook.pages[0] = notebook.design.newPage();
+    } else {
+      notebook.pages.removeAt(pageIndex);
+      pageIndex = pageIndex.clamp(0, notebook.pages.length - 1);
+    }
+    selection = {};
+    changed();
+  }
+
+  void movePage(int from, int to) {
+    if (from == to) return;
+    checkpointPages();
+    final p = notebook.pages.removeAt(from);
+    notebook.pages.insert(to, p);
+    pageIndex = to;
+    changed();
+  }
+
+  void setPaper(PaperStyle p, {bool allPages = false}) {
+    allPages ? checkpointPages() : checkpoint();
+    for (final pg in allPages ? notebook.pages : [page]) {
+      if (pg.images.isEmpty || allPages == false) pg.paper = p;
+    }
+    changed();
+  }
+
+  void setPaperColor(int color) {
+    checkpoint();
+    page.paperColor = color;
+    changed();
+  }
+
+  /// Adds blank space at the bottom of the current page.
+  void extendPage([double by = 600]) {
+    checkpoint();
+    page.height += by;
+    changed();
+  }
+
+  // ---- revision tape -------------------------------------------------------
+
+  Tape? tapeAt(Offset p) {
+    for (final t in page.tapes.reversed) {
+      if (t.rect.contains(p)) return t;
+    }
+    return null;
+  }
+
+  void dragTape(Offset a, Offset b) {
+    liveTape = Rect.fromPoints(a, b);
+    notifyListeners();
+  }
+
+  /// Finishes a tape drag. Very thin drags become a tape the height of a line.
+  void endTape() {
+    var r = liveTape;
+    liveTape = null;
+    if (r == null) return;
+    if (r.width < 24) {
+      notifyListeners();
+      return;
+    }
+    if (r.height < 30) r = Rect.fromCenter(center: r.center, width: r.width, height: 40);
+    checkpoint();
+    page.tapes.add(Tape(rect: r, color: tapeColor, pattern: tapePattern));
+    changed();
+  }
+
+  int tapeColor = 0xFFFFC94D;
+
+  /// Null: revision tape. Otherwise the decorative washi pattern.
+  String? tapePattern;
+
+  void setTapePattern(String? p) {
+    tapePattern = p;
+    notifyListeners();
+  }
+
+  void setTapeColor(int c) {
+    tapeColor = c;
+    notifyListeners();
+  }
+
+  void toggleTape(String id) {
+    if (page.tapes.any((t) => t.id == id && t.decorative)) return;
+    revealedTapes.contains(id) ? revealedTapes.remove(id) : revealedTapes.add(id);
+    notifyListeners();
+  }
+
+  void deleteTape(String id) {
+    checkpoint();
+    page.tapes.removeWhere((t) => t.id == id);
+    revealedTapes.remove(id);
+    changed();
+  }
+
+  /// Reveals every tape on the page, or covers them all again.
+  void setAllTapes(bool reveal) {
+    for (final t in page.tapes) {
+      reveal ? revealedTapes.add(t.id) : revealedTapes.remove(t.id);
+    }
+    notifyListeners();
+  }
+
+  // ---- stickers and pictures ------------------------------------------------
+
+  /// Places a sticker centred at [at] on the current page.
+  void addSticker(Sticker s, Offset at) {
+    checkpoint();
+    final b = s.bounds;
+    s
+      ..x = at.dx - b.width / 2
+      ..y = at.dy - b.height / 2;
+    page.stickers.add(s);
+    tool = Tool.lasso;
+    selection = {s.id};
+    changed();
+  }
+
+  /// Places a picture on the current page (movable, resizable with the lasso).
+  void addFreeImage(String file, double srcW, double srcH, Offset at) {
+    checkpoint();
+    final w = math.min(page.width * 0.6, srcW);
+    final h = w * srcH / srcW;
+    final img = ImageItem(file: file, x: at.dx - w / 2, y: at.dy - h / 2, width: w, height: h, locked: false);
+    page.images.add(img);
+    tool = Tool.lasso;
+    selection = {img.id};
+    changed();
+  }
+
+  // ---- laser pointer ----------------------------------------------------------
+
+  void laserTo(Offset p) {
+    laser.add((p, DateTime.now()));
+    _laserTimer ??= Timer.periodic(const Duration(milliseconds: 40), (_) {
+      final cutoff = DateTime.now().subtract(const Duration(milliseconds: 900));
+      laser.removeWhere((e) => e.$2.isBefore(cutoff));
+      if (laser.isEmpty) {
+        _laserTimer?.cancel();
+        _laserTimer = null;
+      }
+      _tick();
+    });
+    _tick();
+  }
+
+  // ---- page sidebar actions -----------------------------------------------------
+
+  void toggleBookmark(int i) {
+    checkpointPages();
+    notebook.pages[i].bookmarked = !notebook.pages[i].bookmarked;
+    changed();
+  }
+
+  void setPageTitle(int i, String? title) {
+    checkpointPages();
+    final t = title?.trim();
+    notebook.pages[i].title = (t == null || t.isEmpty) ? null : t;
+    changed();
+  }
+
+  void duplicatePageAt(int i) {
+    checkpointPages();
+    notebook.pages.insert(i + 1, notebook.pages[i].duplicate());
+    changed();
+    goToPage(i + 1);
+  }
+
+  void deletePageAt(int i) {
+    activatePage(i);
+    pageIndex = i;
+    deletePage();
+  }
+
+  /// Where to find a page by id in this notebook (-1 if gone).
+  int indexOfPage(String id) => notebook.pages.indexWhere((p) => p.id == id);
+
+  // ---- audio ----------------------------------------------------------------
+
+  void startRecordingStamp(String id) {
+    recordingId = id;
+    recordingStartedAt = DateTime.now();
+    notifyListeners();
+  }
+
+  void stopRecordingStamp() {
+    recordingId = null;
+    recordingStartedAt = null;
+    notifyListeners();
+  }
+
+  void setReplay(String? id, int ms) {
+    replayId = id;
+    replayMs = ms;
+    notifyListeners();
+  }
+
+  /// The ink stroke nearest [p] that was written while recording.
+  Stroke? audioStrokeAt(Offset p) {
+    Stroke? best;
+    var bestD = 40.0;
+    for (final s in page.strokes) {
+      if (s.audioId == null || !s.bounds.inflate(30).contains(p)) continue;
+      for (final pt in s.points) {
+        final d = (pt.offset - p).distance;
+        if (d < bestD) {
+          bestD = d;
+          best = s;
+        }
+      }
+    }
+    return best;
+  }
+
+  // ---- zoom writing window -------------------------------------------------------
+
+  void toggleZoomWindow() {
+    zoomBox = zoomBox == null ? Rect.fromLTWH(60, 140, page.width * 0.38, page.width * 0.38 * 0.25) : null;
+    notifyListeners();
+  }
+
+  void moveZoomBox(Offset delta) {
+    final b = zoomBox;
+    if (b == null) return;
+    final x = (b.left + delta.dx).clamp(0.0, page.width - b.width);
+    final y = (b.top + delta.dy).clamp(0.0, page.height - b.height);
+    zoomBox = Rect.fromLTWH(x, y, b.width, b.height);
+    notifyListeners();
+  }
+
+  /// Moves the box on like a typewriter: right, then to the next line.
+  void advanceZoomBox() {
+    final b = zoomBox;
+    if (b == null) return;
+    if (b.right + b.width * 0.6 <= page.width - 30) {
+      moveZoomBox(Offset(b.width * 0.6, 0));
+    } else {
+      zoomBox = Rect.fromLTWH(60, (b.top + b.height).clamp(0, page.height - b.height), b.width, b.height);
+      notifyListeners();
+    }
+  }
+
+  void scaleZoomBox(double f) {
+    final b = zoomBox;
+    if (b == null) return;
+    final w = (b.width * f).clamp(120.0, page.width * 0.8);
+    zoomBox = Rect.fromLTWH(b.left, b.top, w, w * 0.25);
+    moveZoomBox(Offset.zero);
+  }
+}

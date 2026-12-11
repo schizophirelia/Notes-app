@@ -1,0 +1,118 @@
+package com.zeyad.study.study_app
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.InputDevice
+import android.provider.OpenableColumns
+import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+
+/**
+ * FlutterFragmentActivity so fingerprint unlock (local_auth) works.
+ *
+ * Also hands two kinds of launch to the app over the "notes/launch" channel:
+ *  - the home-screen Quick note widget  -> "quickNote"
+ *  - a PDF shared to / opened with Notes (from Google Drive, Files, Gmail…)
+ *    -> "pdf:<path of a private copy>"
+ */
+class MainActivity : FlutterFragmentActivity() {
+    private var channel: MethodChannel? = null
+    private var pending: String? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "notes/launch").also {
+            it.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "takePending" -> {
+                        result.success(pending)
+                        pending = null
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) pending = actionFor(intent)
+        useFastestRefreshRate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Pen events arrive as soon as the digitiser reports them instead
+            // of once per frame: lower ink latency on Lenovo Tab P-series pens.
+            window.decorView.requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        useFastestRefreshRate() // some tablets drop back to 60 Hz after sleep
+    }
+
+    /**
+     * Android keeps apps at 60 Hz unless they ask. Lenovo Tab P11 Pro / P12 /
+     * Extreme panels run at 90-144 Hz, so pick the fastest mode at the
+     * current resolution for smoother scrolling and ink.
+     */
+    private fun useFastestRefreshRate() {
+        try {
+            @Suppress("DEPRECATION")
+            val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
+            display ?: return
+            val now = display.mode
+            val best = display.supportedModes
+                .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
+                .maxByOrNull { it.refreshRate } ?: return
+            if (best.modeId != window.attributes.preferredDisplayModeId) {
+                window.attributes = window.attributes.also { it.preferredDisplayModeId = best.modeId }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val action = actionFor(intent) ?: return
+        val ch = channel
+        if (ch == null) pending = action else ch.invokeMethod("launch", action)
+    }
+
+    private fun actionFor(intent: Intent?): String? {
+        if (intent == null) return null
+        return when (intent.action) {
+            QUICK_NOTE -> "quickNote"
+            Intent.ACTION_VIEW -> intent.data?.let { copyPdf(it) }?.let { "pdf:$it" }
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                uri?.let { copyPdf(it) }?.let { "pdf:$it" }
+            }
+            else -> null
+        }
+    }
+
+    /** Copies a shared PDF into the app's cache, so Dart can read it as a file. */
+    private fun copyPdf(uri: Uri): String? = try {
+        var name = "Shared.pdf"
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (i >= 0 && c.moveToFirst()) name = c.getString(i) ?: name
+        }
+        val safe = name.replace(Regex("[^A-Za-z0-9 ._()-]"), "_").ifBlank { "Shared.pdf" }
+        val dir = File(cacheDir, "inbox").apply { mkdirs() }
+        val out = File(dir, if (safe.lowercase().endsWith(".pdf")) safe else "$safe.pdf")
+        contentResolver.openInputStream(uri)?.use { input -> out.outputStream().use { input.copyTo(it) } }
+        out.absolutePath
+    } catch (e: Exception) {
+        null
+    }
+
+    companion object {
+        const val QUICK_NOTE = "com.zeyad.study.QUICK_NOTE"
+    }
+}

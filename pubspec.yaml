@@ -1,0 +1,61 @@
+name: study_app
+description: Tablet-first study notebook with pen, PDF import and Claude built in.
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.5.0 <4.0.0"
+
+dependencies:
+  archive: ^4.7.1
+  audioplayers: ^6.8.1
+  file_picker: ^13.6.1
+  flutter:
+    sdk: flutter
+  google_mlkit_digital_ink_recognition: ^1.0.3
+  image_picker: ^1.2.4
+  cupertino_ui: ^1.1.8
+  material_ui: ^1.13.0
+  path_provider: ^2.1.4
+  pdf: ^3.13.1
+  pdfx: ^2.11.1
+  record: ^7.2.0
+  share_plus: ^13.3.1
+  uuid: ^4.5.1
+  google_mlkit_translation: ^1.0.3
+  google_mlkit_document_scanner: ^0.7.2
+  url_launcher: ^6.3.3
+  local_auth: ^3.0.3
+  crypto: ^3.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+
+  # Phosphor Icons (MIT): see assets/fonts/phosphor/LICENSE
+  fonts:
+    - family: PhosphorRegular
+      fonts:
+        - asset: assets/fonts/phosphor/Phosphor.ttf
+    - family: PhosphorBold
+      fonts:
+        - asset: assets/fonts/phosphor/Phosphor-Bold.ttf
+    - family: PhosphorFill
+      fonts:
+        - asset: assets/fonts/phosphor/Phosphor-Fill.ttf
+    # Plus Jakarta Sans (SIL OFL): see assets/fonts/jakarta/OFL.txt
+    - family: Jakarta
+      fonts:
+        - asset: assets/fonts/jakarta/PlusJakartaSans-Regular.ttf
+        - asset: assets/fonts/jakarta/PlusJakartaSans-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/jakarta/PlusJakartaSans-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/jakarta/PlusJakartaSans-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/jakarta/PlusJakartaSans-ExtraBold.ttf
+          weight: 800
