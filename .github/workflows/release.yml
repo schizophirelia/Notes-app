@@ -39,14 +39,21 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
+          # The key lives in android/signing (private repo). Secrets, if
+          # they are ever added, take priority.
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "password=${{ secrets.KEYSTORE_PASSWORD }}" >> "$GITHUB_OUTPUT"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          elif [ -f android/signing/notes-release.jks ]; then
+            cp android/signing/notes-release.jks "$RUNNER_TEMP/release.jks"
+            echo "password=$(grep '^KEYSTORE_PASSWORD=' android/signing/release.properties | cut -d= -f2-)" >> "$GITHUB_OUTPUT"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
             # Still build (to catch errors), but don't publish a build that
             # isn't signed with the app's key: it couldn't update the tablet.
-            echo "::warning::No signing key yet. Add the KEYSTORE_BASE64 and KEYSTORE_PASSWORD secrets (see README)."
+            echo "::warning::No signing key found."
             echo "ok=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "ok=true" >> "$GITHUB_OUTPUT"
           fi
 
       - run: flutter pub get
@@ -56,7 +63,7 @@ jobs:
       - name: Build APK
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ steps.key.outputs.password }}
           KEY_ALIAS: notes
         run: >
           flutter build apk --release --split-per-abi

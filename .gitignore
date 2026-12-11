@@ -47,10 +47,11 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
-# Signing keys never go in the repo
+# Signing keys stay out of the repo, except the app's own key in android/signing
 *.jks
 *.keystore
 key.properties
+!android/signing/notes-release.jks
 
 # Preview renders
 preview/out/
