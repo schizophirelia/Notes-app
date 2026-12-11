@@ -11,6 +11,7 @@ import '../services/launch_actions.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/designs.dart';
+import 'ai_sheets.dart';
 import 'backup_sheet.dart';
 import 'design_sheet.dart';
 import 'lock.dart';
@@ -497,6 +498,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       },
       onNewFolder: _newFolder,
       onBackup: _backupSheet,
+      onClaude: () => showClaudeSettings(context, store),
       onThemeMode: _setThemeMode,
       tags: {
         for (final n in (_notebooks ?? <NotebookMeta>[]).where((n) => n.deletedAt == null))
@@ -865,6 +867,7 @@ class _Sidebar extends StatelessWidget {
     required this.onSelect,
     required this.onNewFolder,
     required this.onBackup,
+    required this.onClaude,
     required this.onThemeMode,
     this.tags = const [],
     this.trashCount = 0,
@@ -872,6 +875,7 @@ class _Sidebar extends StatelessWidget {
   final List<String> tags;
   final int trashCount;
   final VoidCallback onBackup;
+  final VoidCallback onClaude;
   final ValueChanged<ThemeMode> onThemeMode;
   final _View view;
   final List<Folder> folders;
@@ -1004,6 +1008,17 @@ class _Sidebar extends StatelessWidget {
           subtitle: const Text('Open the Notes Inbox in Drive, then Open with Notes'),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           onTap: openDriveInbox,
+        ),
+      ),
+      Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          dense: true,
+          leading: Icon(AppIcons.claude, color: const Color(0xFF5B4FCF)),
+          title: const Text('Claude', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: const Text('API key, monthly limit, usage'),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          onTap: onClaude,
         ),
       ),
       Material(

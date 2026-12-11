@@ -18,6 +18,9 @@ import 'package:study_app/audio/audio_service.dart';
 import 'package:flutter/gestures.dart';
 import 'dart:async';
 import 'package:study_app/theme.dart';
+import 'package:study_app/ai/claude.dart';
+import 'package:study_app/ai/notebook_ai.dart';
+import 'package:study_app/screens/ai_sheets.dart';
 import 'package:study_app/screens/lock.dart';
 import 'package:study_app/canvas/painters.dart' show checkboxRects;
 import 'package:study_app/search/handwriting.dart' show groupLines;
@@ -676,6 +679,92 @@ void main() {
         home: PageGridScreen(c: c, assetsDir: store.assetsDir(bio.id).path)));
     await settle(tester);
     await expectLater(find.byType(PageGridScreen), matchesGoldenFile('out/24_page_grid.png'));
+  });
+
+  // ---- Claude --------------------------------------------------------------------
+
+  testWidgets('ask claude bar', (tester) async {
+    keyStore = MemoryKeyStore('sk-ant-preview');
+    final nb = (await tester.runAsync(() async {
+      final all = await store.listNotebooks();
+      return store.loadNotebook(all.firstWhere((m) => m.title == 'Pens').id);
+    }))!;
+    await openOnLenovo(tester, nb);
+    await tester.tap(find.byTooltip('Ask Claude'));
+    await settle(tester);
+    await tester.enterText(find.byType(TextField).last, 'give me more space under the key terms');
+    await settle(tester);
+    await expectLater(find.byType(NotebookScreen), matchesGoldenFile('out/25_ask_claude.png'));
+  });
+
+  testWidgets('claude answer: solve with steps', (tester) async {
+    await openOnLenovo(tester, worksheet);
+    await decodeImages(tester);
+    final ctx = tester.element(find.byType(Scaffold).first);
+    unawaited(showAnswerSheet(ctx,
+        title: 'Solve with steps',
+        cost: 0.011,
+        onAddToPage: () {},
+        text: '1. Differentiate each term: d/dx(3x²) = 6x, d/dx(2x) = 2, d/dx(−7) = 0.\n'
+            '2. Add them: f′(x) = 6x + 2.\n'
+            '3. Your answer 6x + 2 is right. Nice!\n\n'
+            'Final answer: f′(x) = 6x + 2'));
+    await settle(tester);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/26_claude_answer.png'));
+  });
+
+  testWidgets('claude quiz', (tester) async {
+    await lenovo(tester);
+    await tester.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: theme(),
+        home: QuizScreen(title: 'Biology', questions: [
+          QuizQuestion('Which part of the cell makes energy (ATP)?', ['Nucleus', 'Mitochondria', 'Cell wall', 'Vacuole'],
+              1, 'Mitochondria release energy from glucose through respiration.'),
+        ])));
+    await settle(tester);
+    await tester.tap(find.text('Mitochondria'));
+    await settle(tester);
+    await expectLater(find.byType(QuizScreen), matchesGoldenFile('out/27_claude_quiz.png'));
+  });
+
+  testWidgets('claude settings', (tester) async {
+    keyStore = MemoryKeyStore('sk-ant-preview');
+    await tester.runAsync(() => AiBudget(store).add(0.42));
+    await lenovo(tester);
+    await tester.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: theme(),
+        home: Builder(
+            builder: (ctx) => Scaffold(
+                body: Center(
+                    child: FilledButton(onPressed: () => showClaudeSettings(ctx, store), child: const Text('open')))))));
+    await settle(tester);
+    await tester.tap(find.text('open'));
+    await settle(tester);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/28_claude_settings.png'));
+  });
+
+  testWidgets('flashcards made by claude', (tester) async {
+    final nb = Notebook(title: 'Biology cards', design: NotebookDesign(coverColor: 0xFF1E88E5, paper: PaperStyle.lined));
+    final c = NotebookController(nb, store);
+    NotebookAi(c, Claude(store), (p, a, {scale = 1}) async => null).addFlashcards(const [
+      ('What does the nucleus do?', 'Holds the DNA and controls the cell'),
+      ('Where is ATP made?', 'In the mitochondria, by respiration'),
+      ('Name 3 things only plant cells have', 'Cell wall, chloroplasts, a big vacuole'),
+      ('What does "selectively permeable" mean?', 'The membrane lets some substances through but not others'),
+      ('What is osmosis?', 'Water moving across a membrane from high to low water concentration'),
+      ('What is diffusion?', 'Particles spreading from high to low concentration'),
+      ('What do chloroplasts do?', 'Photosynthesis: make glucose using light'),
+      ('What is active transport?', 'Moving substances against a gradient, using energy'),
+    ]);
+    nb.pages.removeAt(0);
+    await tester.runAsync(() => saved(nb));
+    await openNotebook(tester, nb);
+    tester.view.physicalSize = const Size(1600, 2560);
+    tester.view.devicePixelRatio = 2;
+    await settle(tester);
+    await expectLater(find.byType(NotebookScreen), matchesGoldenFile('out/29_claude_flashcards.png'));
   });
 }
 

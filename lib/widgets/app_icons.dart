@@ -114,4 +114,19 @@ abstract final class AppIcons {
   static const inbox = IconData(0xe4aa, fontFamily: 'PhosphorRegular'); // tray
   static const download = IconData(0xe20c, fontFamily: 'PhosphorRegular'); // downloadSimple
   static const snip = IconData(0xeae0, fontFamily: 'PhosphorRegular'); // scissors
+
+  // Claude
+  static const claude = IconData(0xe6a2, fontFamily: 'PhosphorFill'); // sparkle
+  static const claudeLine = IconData(0xe6a2, fontFamily: 'PhosphorRegular'); // sparkle
+  static const neaten = IconData(0xe6b6, fontFamily: 'PhosphorRegular'); // magicWand
+  static const explain = IconData(0xe74e, fontFamily: 'PhosphorRegular'); // brain
+  static const checkWork = IconData(0xe184, fontFamily: 'PhosphorRegular'); // checkCircle
+  static const solve = IconData(0xe31e, fontFamily: 'PhosphorRegular'); // mathOperations
+  static const cards = IconData(0xee50, fontFamily: 'PhosphorRegular'); // cardsThree
+  static const quiz = IconData(0xeadc, fontFamily: 'PhosphorRegular'); // listChecks
+  static const practice = IconData(0xe742, fontFamily: 'PhosphorRegular'); // exam
+  static const summary = IconData(0xe16e, fontFamily: 'PhosphorRegular'); // chatCircleText
+  static const apiKey = IconData(0xe2d6, fontFamily: 'PhosphorRegular'); // key
+  static const meter = IconData(0xe628, fontFamily: 'PhosphorRegular'); // gauge
+  static const send = IconData(0xe396, fontFamily: 'PhosphorFill'); // paperPlaneRight
 }

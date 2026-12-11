@@ -76,6 +76,19 @@ Claude can drop PDFs into a Google Drive folder called "Notes Inbox". On the tab
 
 Everything saves on the device automatically.
 
+## Claude (AI)
+
+The sparkle button in a notebook opens the Ask Claude bar. Type a request ("give me more space under question 2") or tap a chip: Summarise, Flashcards, Quiz me, Practice questions, More space. Select ink with the lasso, then use the "More" menu for Explain, Check my work, Solve with steps, Make typed math, and Neaten handwriting.
+
+Setup (once):
+1. Make an account at console.anthropic.com (a separate account from claude.ai).
+2. Billing: add prepaid credit (the API does not run on a claude.ai subscription).
+3. Settings > Limits: set a monthly spend limit of $5.
+4. Settings > API Keys: create a key and copy it (it starts with sk-ant-).
+5. In Notes: sidebar > Claude, paste the key, tap Save key.
+
+The key is kept in Android's encrypted storage on the tablet only. The app also keeps its own monthly limit (default $5, set in the same screen) and refuses a request that could go over it. Model: Claude Opus 5.5 ($4 per million tokens in, $20 out); a typical action costs about one to three cents.
+
 ## Run it on an Android tablet
 1. Install Flutter (https://docs.flutter.dev/get-started/install, choose Android) and Android Studio.
 2. On the tablet: Settings > About tablet > tap "Build number" 7 times, then turn on USB debugging in Developer options. Plug it in.

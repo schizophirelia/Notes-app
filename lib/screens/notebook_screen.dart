@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../ai/claude.dart';
+import '../ai/notebook_ai.dart';
 import '../audio/audio_controller.dart';
 import '../audio/audio_service.dart';
 import '../canvas/notebook_controller.dart';
@@ -23,6 +25,7 @@ import '../widgets/app_icons.dart';
 import '../widgets/color_picker.dart';
 import '../widgets/designs.dart';
 import '../widgets/tool_glyph.dart';
+import 'ai_sheets.dart';
 import 'audio_bar.dart';
 import 'design_sheet.dart';
 import 'notebook_dialogs.dart';
@@ -69,6 +72,100 @@ class _NotebookScreenState extends State<NotebookScreen> {
       if (mounted) _toast(breakStarts ? 'Focus block done. Take a 5 minute break.' : 'Break over. Back to it!');
     };
   bool _timerOpen = false;
+
+  // ---- Claude ----------------------------------------------------------------
+  bool _askOpen = false, _aiBusy = false;
+  late final NotebookAi _ai = NotebookAi(c, Claude(widget.store), _renderArea);
+
+  Future<Uint8List?> _renderArea(NotePage p, Rect a, {double scale = 2.5}) async {
+    final r = PageRenderer(_assets);
+    try {
+      return await r.renderArea(p, a, scale: scale);
+    } finally {
+      r.dispose();
+    }
+  }
+
+  /// Runs one Claude job: asks for a key first if there is none, shows that
+  /// Claude is working, and turns any problem into a short message.
+  Future<void> _runAi(String working, Future<void> Function() job) async {
+    if (_aiBusy) return;
+    if (!await Claude.hasKey()) {
+      if (mounted) await showClaudeSettings(context, widget.store);
+      if (!await Claude.hasKey()) return;
+    }
+    setState(() => _aiBusy = true);
+    _toast(working);
+    try {
+      await job();
+    } on AiError catch (e) {
+      if (mounted) _toast(e.message);
+    } catch (e) {
+      if (mounted) _toast('Something went wrong talking to Claude ($e).');
+    } finally {
+      if (mounted) setState(() => _aiBusy = false);
+    }
+  }
+
+  void _aiSelection(String what) {
+    switch (what) {
+      case 'explain' || 'check' || 'solve':
+        final mode = AskMode.values.byName(what);
+        _runAi('Claude is looking at your selection…', () async {
+          final (text, cost) = await _ai.ask(mode);
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          await showAnswerSheet(context, title: mode.label, text: text, cost: cost, onAddToPage: () => _ai.addNote(text));
+        });
+      case 'math':
+        _runAi('Typing up your maths…', () async {
+          final cost = await _ai.selectionToMath();
+          if (mounted) _toast('Typed it up (${formatCost(cost)}). Undo brings your ink back.');
+        });
+      case 'neat':
+        _runAi('Neatening your handwriting…', () async {
+          final cost = await _ai.neatenSelection();
+          if (mounted) _toast('Rewritten neatly (${formatCost(cost)}). Undo brings your own writing back.');
+        });
+    }
+  }
+
+  void _aiQuick(String what) {
+    switch (what) {
+      case 'summary':
+        _runAi('Claude is reading the page…', () async {
+          final (text, cost) = await _ai.summarize();
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          await showAnswerSheet(context, title: 'Summary', text: text, cost: cost, onAddToPage: () => _ai.addNote(text));
+        });
+      case 'cards':
+        _runAi('Making flashcards from this page…', () async {
+          final (n, cost) = await _ai.makeFlashcards();
+          if (mounted) _toast('Added $n flashcards after this page (${formatCost(cost)}). Study them with the cards button.');
+        });
+      case 'quiz':
+        _runAi('Writing a quiz on this page…', () async {
+          final (qs, _) = await _ai.quiz();
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          await Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => QuizScreen(title: c.notebook.title, questions: qs)));
+        });
+      case 'practice':
+        _runAi('Writing practice questions…', () async {
+          final (n, cost) = await _ai.practiceQuestions();
+          if (mounted) _toast('Added $n practice questions on a new page (${formatCost(cost)}). Tap the tape to check.');
+        });
+      case 'space':
+        _aiCommand('give me more space to write here');
+    }
+  }
+
+  void _aiCommand(String request) => _runAi('Claude is on it…', () async {
+        final (reply, cost) = await _ai.command(request);
+        if (mounted) _toast('${reply.isEmpty ? 'Done.' : reply} (${formatCost(cost)})');
+      });
   late final String _assets = widget.store.assetsDir(c.notebook.id).path;
   AudioController? _audioCtl; // made on first use, so the microphone plugin only starts if you record
   AudioController get _audio => _audioCtl ??= AudioController(c, audioServiceFactory(), _assets);
@@ -361,6 +458,12 @@ class _NotebookScreenState extends State<NotebookScreen> {
                 ),
               ]),
               actions: [
+                IconButton(
+                    tooltip: 'Ask Claude',
+                    isSelected: _askOpen,
+                    onPressed: () => setState(() => _askOpen = !_askOpen),
+                    icon: Icon(AppIcons.claudeLine),
+                    selectedIcon: Icon(AppIcons.claude, color: const Color(NotebookAi.claudeInk))),
                 IconButton(tooltip: 'Undo', onPressed: c.canUndo ? c.undo : null, icon: Icon(AppIcons.undo)),
                 IconButton(tooltip: 'Redo', onPressed: c.canRedo ? c.redo : null, icon: Icon(AppIcons.redo)),
                 if (!compact) ...[
@@ -463,7 +566,22 @@ class _NotebookScreenState extends State<NotebookScreen> {
                           toText: _toText,
                           snip: _snip,
                           lookUp: _lookUp,
+                          ai: _aiSelection,
                         ))),
+                  if (_askOpen)
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: 84,
+                      child: Center(
+                        child: AskClaudeBar(
+                          busy: _aiBusy,
+                          onAsk: _aiCommand,
+                          onQuick: _aiQuick,
+                          onClose: () => setState(() => _askOpen = false),
+                        ),
+                      ),
+                    ),
                   if (c.notebook.whiteboard)
                     Positioned(right: 16, bottom: 90, child: _Minimap(c: c, assetsDir: _assets)),
                   if (_timerOpen)
@@ -623,8 +741,12 @@ class _ToolButton extends StatelessWidget {
 
 /// What the lasso's "More" menu can do, wired up by the notebook screen.
 class SelectionActions {
-  const SelectionActions({required this.link, required this.toText, required this.snip, required this.lookUp});
+  const SelectionActions(
+      {required this.link, required this.toText, required this.snip, required this.lookUp, required this.ai});
   final VoidCallback link, toText, snip, lookUp;
+
+  /// Claude on the selection: explain, check, solve, math, neat.
+  final ValueChanged<String> ai;
 }
 
 PopupMenuItem<String> _menu(String v, IconData icon, String label) => PopupMenuItem(
@@ -751,9 +873,16 @@ class _Toolbar extends StatelessWidget {
                 'text' => actions?.toText(),
                 'snip' => actions?.snip(),
                 'look' => actions?.lookUp(),
+                final String a when a.startsWith('ai:') => actions?.ai(a.substring(3)),
                 _ => null,
               },
               itemBuilder: (_) => [
+                _menu('ai:explain', AppIcons.explain, 'Claude: explain this'),
+                _menu('ai:check', AppIcons.checkWork, 'Claude: check my work'),
+                _menu('ai:solve', AppIcons.solve, 'Claude: solve with steps'),
+                _menu('ai:math', AppIcons.solve, 'Claude: handwriting to typed maths'),
+                _menu('ai:neat', AppIcons.neaten, 'Claude: neaten my handwriting'),
+                const PopupMenuDivider(),
                 _menu('text', AppIcons.toText, 'Convert handwriting to text'),
                 _menu('look', AppIcons.translate, 'Translate or look up'),
                 _menu('snip', AppIcons.snip, 'Snip as picture'),

@@ -27,6 +27,7 @@ dependencies:
   url_launcher: ^6.3.3
   local_auth: ^3.0.3
   crypto: ^3.0.8
+  flutter_secure_storage: ^11.2.0
 
 dev_dependencies:
   flutter_test:
@@ -35,6 +36,9 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+  assets:
+    - assets/hershey/scripts.json
 
   # Phosphor Icons (MIT): see assets/fonts/phosphor/LICENSE
   fonts:
