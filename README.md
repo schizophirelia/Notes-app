@@ -91,7 +91,7 @@ Everything saves on the device automatically.
 2. On the tablet, install Obtainium (free, from its GitHub releases page or F-Droid). Add the repo once, with a read-only GitHub token so it can see a private repo. In Notes, the Updates entry in the sidebar opens Obtainium on the repo.
 3. From then on Obtainium notices each new release and installs it with one tap. Your notes stay, because every build is signed with the same key.
 
-The signing key is stored as repository secrets: `KEYSTORE_BASE64` (the .jks file, base64), `KEYSTORE_PASSWORD`, `KEY_ALIAS`. Losing it means the next build can't install over the old one, so keep the backup copy.
+The signing key is stored as two repository secrets: `KEYSTORE_BASE64` (the .jks file, base64) and `KEYSTORE_PASSWORD` (alias `notes`). Losing it means the next build can't install over the old one, so keep the backup copy.
 
 ## iPad (optional, needs your Mac)
 Install Xcode, open this folder in a terminal, plug in the iPad and run `flutter run`.
