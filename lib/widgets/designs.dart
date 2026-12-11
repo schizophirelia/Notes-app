@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -14,20 +15,26 @@ const List<String> kCoverPatterns = ['plain', 'stripe', 'dots', 'linen', 'grid']
 /// A notebook cover: colored board with a pattern, spine and title label,
 /// or the first page of an imported PDF.
 class NotebookCover extends StatelessWidget {
-  const NotebookCover({super.key, required this.design, required this.title, this.imageFile});
+  const NotebookCover({super.key, required this.design, required this.title, this.imageFile, this.imageBytes});
   final NotebookDesign design;
   final String title;
   final File? imageFile;
 
+  /// Cover image already in memory (the website has no files).
+  final Uint8List? imageBytes;
+
   @override
   Widget build(BuildContext context) {
-    final showImage = design.coverPattern == 'image' && imageFile != null;
+    final showImage = design.coverPattern == 'image' && (imageFile != null || imageBytes != null);
     return ClipRRect(
       borderRadius: const BorderRadius.horizontal(left: Radius.circular(4), right: Radius.circular(10)),
       child: Stack(fit: StackFit.expand, children: [
         if (showImage)
-          Image.file(imageFile!, fit: BoxFit.cover, cacheWidth: 400,
-              errorBuilder: (_, __, ___) => ColoredBox(color: Color(design.coverColor)))
+          imageBytes != null
+              ? Image.memory(imageBytes!, fit: BoxFit.cover, cacheWidth: 400,
+                  errorBuilder: (_, __, ___) => ColoredBox(color: Color(design.coverColor)))
+              : Image.file(imageFile!, fit: BoxFit.cover, cacheWidth: 400,
+                  errorBuilder: (_, __, ___) => ColoredBox(color: Color(design.coverColor)))
         else
           CustomPaint(painter: _CoverPainter(Color(design.coverColor), design.coverPattern)),
         // spine

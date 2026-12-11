@@ -1,0 +1,161 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+
+/// Google Drive scope that only reaches files this app created.
+const kDriveScope = 'https://www.googleapis.com/auth/drive.file';
+
+/// Name of the Drive folder that holds the synced notes.
+const kSyncFolderName = 'Notes sync';
+
+/// Web OAuth client id from the Google Cloud project. Baked in at build time.
+const kGoogleClientId = String.fromEnvironment('GOOGLE_CLIENT_ID', defaultValue: _clientIdFile);
+
+/// Filled in once the Google Cloud project exists.
+const _clientIdFile = '';
+
+/// Address of the website that shows the synced notes.
+const kNotesWebUrl = String.fromEnvironment('NOTES_WEB_URL', defaultValue: 'https://schizophirelia.github.io/notes-web/');
+
+class DriveError implements Exception {
+  DriveError(this.message, {this.status});
+  final String message;
+  final int? status;
+  bool get unauthorized => status == 401;
+  @override
+  String toString() => message;
+}
+
+class DriveFile {
+  DriveFile(this.id, this.name, this.props, this.modified);
+  final String id;
+  final String name;
+  final Map<String, String> props;
+  final DateTime? modified;
+
+  String? get key => props['key'];
+
+  factory DriveFile.fromJson(Map<String, dynamic> j) => DriveFile(
+        j['id'] as String,
+        (j['name'] as String?) ?? '',
+        ((j['appProperties'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
+        DateTime.tryParse((j['modifiedTime'] as String?) ?? ''),
+      );
+}
+
+/// Returns a current access token. [refresh] asks for a new one after a 401.
+typedef TokenProvider = Future<String> Function({bool refresh});
+
+/// The few Drive REST v3 calls the app and the website need.
+class DriveApi {
+  DriveApi(this.token, {http.Client? client}) : _http = client ?? http.Client();
+  final TokenProvider token;
+  final http.Client _http;
+
+  static const _api = 'https://www.googleapis.com/drive/v3';
+  static const _upload = 'https://www.googleapis.com/upload/drive/v3';
+  static const _fields = 'id,name,appProperties,modifiedTime';
+
+  Future<http.Response> _send(String method, Uri url, {Map<String, String>? headers, Object? body}) async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final t = await token(refresh: attempt > 0);
+      final req = http.Request(method, url)..headers['Authorization'] = 'Bearer $t';
+      if (headers != null) req.headers.addAll(headers);
+      if (body is String) req.body = body;
+      if (body is List<int>) req.bodyBytes = body;
+      final res = await http.Response.fromStream(await _http.send(req));
+      if (res.statusCode == 401 && attempt == 0) continue;
+      if (res.statusCode >= 200 && res.statusCode < 300) return res;
+      throw DriveError(_explain(res), status: res.statusCode);
+    }
+    throw DriveError('Google sign-in expired. Sign in again.', status: 401);
+  }
+
+  static String _explain(http.Response r) {
+    String? msg;
+    try {
+      msg = ((jsonDecode(r.body) as Map)['error'] as Map?)?['message'] as String?;
+    } catch (_) {}
+    return switch (r.statusCode) {
+      401 => 'Google sign-in expired. Sign in again.',
+      403 when (msg ?? '').contains('has not been used') || (msg ?? '').contains('disabled') =>
+        'The Google Drive API is not turned on in the Google Cloud project.',
+      403 => 'Google Drive refused: ${msg ?? 'no permission'}',
+      404 => 'That file is no longer in Drive.',
+      _ => 'Google Drive error ${r.statusCode}${msg == null ? '' : ': $msg'}',
+    };
+  }
+
+  /// Lists files matching [q] (all pages).
+  Future<List<DriveFile>> list(String q) async {
+    final out = <DriveFile>[];
+    String? page;
+    do {
+      final url = Uri.parse('$_api/files').replace(queryParameters: {
+        'q': q,
+        'fields': 'nextPageToken,files($_fields)',
+        'pageSize': '1000',
+        'spaces': 'drive',
+        if (page != null) 'pageToken': page,
+      });
+      final j = jsonDecode((await _send('GET', url)).body) as Map<String, dynamic>;
+      out.addAll(((j['files'] as List?) ?? const []).map((e) => DriveFile.fromJson(e as Map<String, dynamic>)));
+      page = j['nextPageToken'] as String?;
+    } while (page != null);
+    return out;
+  }
+
+  /// The sync folder, or null when it doesn't exist yet.
+  Future<DriveFile?> findFolder() async {
+    final found = await list("mimeType='application/vnd.google-apps.folder' and trashed=false and "
+        "appProperties has { key='notesApp' and value='root' }");
+    return found.isEmpty ? null : found.first;
+  }
+
+  Future<String> createFolder() async {
+    final res = await _send('POST', Uri.parse('$_api/files?fields=id'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'name': kSyncFolderName,
+          'mimeType': 'application/vnd.google-apps.folder',
+          'appProperties': {'notesApp': 'root'},
+        }));
+    return (jsonDecode(res.body) as Map)['id'] as String;
+  }
+
+  /// Files directly inside [folderId].
+  Future<List<DriveFile>> children(String folderId) => list("'$folderId' in parents and trashed=false");
+
+  /// Creates a file, or replaces the content of [id]. Returns the file id.
+  Future<String> upload({
+    String? id,
+    required String name,
+    required String parent,
+    required List<int> bytes,
+    required String mime,
+    Map<String, String> props = const {},
+  }) async {
+    const boundary = 'notes_sync_boundary_7f3a';
+    final meta = <String, dynamic>{'name': name, 'appProperties': props, 'mimeType': mime};
+    if (id == null) meta['parents'] = [parent];
+    final body = BytesBuilder(copy: false)
+      ..add(utf8.encode('--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'
+          '${jsonEncode(meta)}\r\n--$boundary\r\nContent-Type: $mime\r\n\r\n'))
+      ..add(bytes)
+      ..add(utf8.encode('\r\n--$boundary--'));
+    final url = id == null
+        ? Uri.parse('$_upload/files?uploadType=multipart&fields=id')
+        : Uri.parse('$_upload/files/$id?uploadType=multipart&fields=id');
+    final res = await _send(id == null ? 'POST' : 'PATCH', url,
+        headers: {'Content-Type': 'multipart/related; boundary=$boundary'}, body: body.takeBytes());
+    return (jsonDecode(res.body) as Map)['id'] as String;
+  }
+
+  Future<Uint8List> download(String id) async =>
+      (await _send('GET', Uri.parse('$_api/files/$id?alt=media'))).bodyBytes;
+
+  /// Moves a file to the Drive trash (it can still be restored there).
+  Future<void> trash(String id) => _send('PATCH', Uri.parse('$_api/files/$id?fields=id'),
+      headers: {'Content-Type': 'application/json'}, body: jsonEncode({'trashed': true}));
+}

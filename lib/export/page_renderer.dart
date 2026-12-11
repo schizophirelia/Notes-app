@@ -10,15 +10,25 @@ import '../models/models.dart';
 
 /// Draws a page to an image without putting it on screen (for PDF export).
 class PageRenderer {
-  PageRenderer(this.assetsDir);
+  PageRenderer(this.assetsDir) : loader = null;
+
+  /// Renders with images fetched by [loader] (the website reads them from Drive).
+  PageRenderer.withLoader(Future<Uint8List?> Function(String file) this.loader) : assetsDir = '';
   final String assetsDir;
+  final Future<Uint8List?> Function(String file)? loader;
   final Map<String, ui.Image> _images = {};
 
   Future<ui.Image?> _image(String file) async {
     if (_images.containsKey(file)) return _images[file];
-    final f = File('$assetsDir/$file');
-    if (!await f.exists()) return null;
-    final codec = await ui.instantiateImageCodec(await f.readAsBytes());
+    final Uint8List? bytes;
+    if (loader != null) {
+      bytes = await loader!(file);
+    } else {
+      final f = File('$assetsDir/$file');
+      bytes = await f.exists() ? await f.readAsBytes() : null;
+    }
+    if (bytes == null) return null;
+    final codec = await ui.instantiateImageCodec(bytes);
     final img = (await codec.getNextFrame()).image;
     _images[file] = img;
     return img;

@@ -28,6 +28,8 @@ dependencies:
   local_auth: ^3.0.3
   crypto: ^3.0.8
   flutter_secure_storage: ^11.2.0
+  google_sign_in: ^7.2.0
+  http: ^1.7.0
 
 dev_dependencies:
   flutter_test:

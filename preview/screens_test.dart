@@ -28,6 +28,10 @@ import 'package:study_app/study/study_timer.dart';
 import 'package:study_app/widgets/app_icons.dart';
 import 'package:study_app/widgets/designs.dart';
 import 'package:study_app/widgets/tool_glyph.dart';
+import 'package:study_app/sync/drive_api.dart';
+import 'package:study_app/sync/drive_sync.dart';
+
+import '../test/fake_drive.dart';
 
 const fontDir = '/home/user/flutter/bin/cache/artifacts/material_fonts';
 
@@ -189,6 +193,23 @@ void main() {
     for (final n in [...others, planner, worksheet, bio]) {
       await store.save(n);
     }
+  });
+
+  // Copies the sample library into a fake Drive and saves it, so the website
+  // can be checked in a real browser against the same notebooks.
+  test('drive fixture for the website', () async {
+    final drive = FakeDrive();
+    await DriveSync(store, DriveApi(drive.token, client: drive.client)).run();
+    final out = Directory('preview/out/drive')..createSync(recursive: true);
+    final index = <String, dynamic>{};
+    for (final e in drive.files.entries) {
+      final f = Map<String, dynamic>.from(e.value);
+      final content = f.remove('content') as List<int>?;
+      if (content != null) File('${out.path}/${e.key}.bin').writeAsBytesSync(content);
+      index[e.key] = f;
+    }
+    File('${out.path}/index.json').writeAsStringSync(jsonEncode(index));
+    expect(index.values.where((f) => (f['appProperties'] as Map?)?['kind'] == 'notebook').length, greaterThan(5));
   });
 
   Future<void> phone(WidgetTester tester, Size size) async {

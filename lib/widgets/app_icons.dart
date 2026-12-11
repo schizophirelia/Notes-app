@@ -67,6 +67,9 @@ abstract final class AppIcons {
   static const sticker = IconData(0xe5ac, fontFamily: 'PhosphorRegular'); // sticker
   static const template = IconData(0xea24, fontFamily: 'PhosphorRegular'); // fileImage
   static const backup = IconData(0xe1ae, fontFamily: 'PhosphorRegular'); // cloudArrowUp
+  static const cloudSync = IconData(0xe1b0, fontFamily: 'PhosphorRegular'); // cloudCheck
+  static const globe = IconData(0xe288, fontFamily: 'PhosphorRegular'); // globe
+  static const syncNow = IconData(0xe094, fontFamily: 'PhosphorRegular'); // arrowsClockwise
   static const restore = IconData(0xe1ac, fontFamily: 'PhosphorRegular'); // cloudArrowDown
   static const outline = IconData(0xe2f2, fontFamily: 'PhosphorRegular'); // listBullets
   static const next = IconData(0xe06c, fontFamily: 'PhosphorBold'); // arrowRight

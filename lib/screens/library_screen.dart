@@ -16,6 +16,7 @@ import 'backup_sheet.dart';
 import 'design_sheet.dart';
 import 'lock.dart';
 import 'notebook_screen.dart';
+import 'sync_sheet.dart';
 
 /// What the main area shows.
 sealed class _View {
@@ -79,7 +80,7 @@ class LibraryScreen extends StatefulWidget {
   State<LibraryScreen> createState() => _LibraryScreenState();
 }
 
-class _LibraryScreenState extends State<LibraryScreen> {
+class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserver {
   LocalStore get store => widget.store;
   List<Folder> _folders = [];
   List<NotebookMeta>? _notebooks;
@@ -92,7 +93,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _reload();
+    AutoSync.kick(store, delay: const Duration(seconds: 20));
     _launches = LaunchActions.instance.stream.listen(_onLaunch);
     LaunchActions.instance.takePending().then((a) {
       if (a != null) _onLaunch(a);
@@ -100,7 +103,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) AutoSync.kick(store, delay: Duration.zero);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _launches?.cancel();
     _search.dispose();
     super.dispose();
@@ -352,6 +361,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       builder: (_) => NotebookScreen(notebook: nb, store: store, initialPageId: pageId),
     ));
     await _reload();
+    AutoSync.kick(store);
   }
 
   Future<void> _openHit(NotebookMeta m, int page) async {
@@ -499,6 +509,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       onNewFolder: _newFolder,
       onBackup: _backupSheet,
       onClaude: () => showClaudeSettings(context, store),
+      onSync: () => showSyncSettings(context, store),
       onThemeMode: _setThemeMode,
       tags: {
         for (final n in (_notebooks ?? <NotebookMeta>[]).where((n) => n.deletedAt == null))
@@ -868,6 +879,7 @@ class _Sidebar extends StatelessWidget {
     required this.onNewFolder,
     required this.onBackup,
     required this.onClaude,
+    required this.onSync,
     required this.onThemeMode,
     this.tags = const [],
     this.trashCount = 0,
@@ -876,6 +888,7 @@ class _Sidebar extends StatelessWidget {
   final int trashCount;
   final VoidCallback onBackup;
   final VoidCallback onClaude;
+  final VoidCallback onSync;
   final ValueChanged<ThemeMode> onThemeMode;
   final _View view;
   final List<Folder> folders;
@@ -1019,6 +1032,17 @@ class _Sidebar extends StatelessWidget {
           subtitle: const Text('API key, monthly limit, usage'),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           onTap: onClaude,
+        ),
+      ),
+      Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          dense: true,
+          leading: Icon(AppIcons.cloudSync),
+          title: const Text('Website & Drive sync', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: const Text('See your notebooks on any computer'),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          onTap: onSync,
         ),
       ),
       Material(

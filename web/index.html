@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Your Notes notebooks, synced from the tablet through Google Drive.">
+  <meta name="robots" content="noindex">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Notes">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png"/>
+  <title>Notes</title>
+  <link rel="manifest" href="manifest.json">
+  <style>
+    body { margin: 0; background: #f4f5f9; font-family: system-ui, sans-serif; }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; color: #6b7280; font-size: 15px; }
+  </style>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script>
+    // Google sign-in for the website. Only asks for drive.file: the site can
+    // read the files the Notes app made in your Drive, nothing else.
+    window.notesAuth = {
+      scope: 'https://www.googleapis.com/auth/drive.file',
+      cached: function () {
+        try {
+          const s = JSON.parse(sessionStorage.getItem('notesToken') || 'null');
+          if (s && s.exp > Date.now() + 60000) return s.token;
+        } catch (e) {}
+        return '';
+      },
+      forget: function () {
+        const t = window.notesAuth.cached();
+        sessionStorage.removeItem('notesToken');
+        if (t && window.google) google.accounts.oauth2.revoke(t, function () {});
+      },
+      token: function (clientId, prompt) {
+        return new Promise(function (resolve, reject) {
+          if (!window.google || !google.accounts) { reject('Google sign-in did not load. Check your connection.'); return; }
+          const client = google.accounts.oauth2.initTokenClient({
+            client_id: clientId,
+            scope: window.notesAuth.scope,
+            prompt: prompt,
+            callback: function (r) {
+              if (r.error) { reject(r.error_description || r.error); return; }
+              sessionStorage.setItem('notesToken', JSON.stringify({ token: r.access_token, exp: Date.now() + (Number(r.expires_in) || 3600) * 1000 }));
+              resolve(r.access_token);
+            },
+            error_callback: function (e) { reject(e && e.type === 'popup_closed' ? 'Sign-in window was closed.' : (e && e.message) || 'Sign-in failed.'); },
+          });
+          client.requestAccessToken();
+        });
+      },
+    };
+  </script>
+</head>
+<body>
+  <div id="loading">Loading your notes…</div>
+  <script>window.addEventListener('flutter-first-frame', function () { const l = document.getElementById('loading'); if (l) l.remove(); });</script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
