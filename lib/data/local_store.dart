@@ -78,8 +78,9 @@ class LocalStore {
       if (e is! Directory) continue;
       final meta = File('${e.path}/meta.json');
       try {
-        if (await meta.exists()) {
-          out.add(NotebookMeta.fromJson(jsonDecode(await meta.readAsString()) as Map<String, dynamic>));
+        final j = await meta.exists() ? jsonDecode(await meta.readAsString()) as Map<String, dynamic> : null;
+        if (j != null && j['v'] == NotebookMeta.version) {
+          out.add(NotebookMeta.fromJson(j));
         } else if (await File('${e.path}/notebook.json').exists()) {
           // Older notebooks without a summary: build one.
           final nb = await loadNotebook(e.uri.pathSegments.where((s) => s.isNotEmpty).last);
@@ -87,6 +88,8 @@ class LocalStore {
             await _writeMeta(nb.meta);
             out.add(nb.meta);
           }
+        } else if (j != null) {
+          out.add(NotebookMeta.fromJson(j));
         }
       } catch (_) {
         // Skip a damaged notebook rather than break the library.

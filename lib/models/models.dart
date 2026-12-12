@@ -311,7 +311,13 @@ class NotebookMeta {
   /// Exam day shown as a countdown on the cover.
   DateTime? examDate;
 
+  /// Minutes studied per day ('2026-12-12' -> 35), for streaks and stats.
+  Map<String, int> studyLog;
+
   bool get locked => lockHash != null;
+
+  /// Summaries written before [studyLog] was added get rebuilt once.
+  static const version = 2;
 
   NotebookMeta({
     required this.id,
@@ -326,7 +332,9 @@ class NotebookMeta {
     this.deletedAt,
     this.lockHash,
     this.examDate,
-  }) : tags = tags ?? [];
+    Map<String, int>? studyLog,
+  })  : tags = tags ?? [],
+        studyLog = studyLog ?? {};
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -338,6 +346,8 @@ class NotebookMeta {
         'pageCount': pageCount,
         'favorite': favorite,
         'searchText': searchText,
+        if (studyLog.isNotEmpty) 'studyLog': studyLog,
+        'v': version,
       };
 
   factory NotebookMeta.fromJson(Map<String, dynamic> j) => NotebookMeta(
@@ -353,6 +363,7 @@ class NotebookMeta {
         deletedAt: _dateFrom(j['deletedAt']),
         lockHash: j['lockHash'] as String?,
         examDate: _dateFrom(j['examDate']),
+        studyLog: {for (final e in (j['studyLog'] as Map<String, dynamic>? ?? {}).entries) e.key: e.value as int},
       );
 }
 
@@ -444,6 +455,10 @@ class NotePage {
   List<InkLine> inkLines;
   String? inkKey;
 
+  /// The answer key for this page: a picture with a see-through background
+  /// laid over the page when answers are shown.
+  String? answers;
+
   NotePage({
     String? id,
     this.width = kPageWidth,
@@ -461,6 +476,7 @@ class NotePage {
     List<InkLine>? inkLines,
     this.inkKey,
     Set<int>? checked,
+    this.answers,
   })  : id = id ?? newId(),
         checked = checked ?? {},
         images = images ?? [],
@@ -498,6 +514,7 @@ class NotePage {
         if (title != null) 'title': title,
         'inkLines': [for (final l in inkLines) l.toJson()],
         if (inkKey != null) 'inkKey': inkKey,
+        if (answers != null) 'answers': answers,
       };
 
   factory NotePage.fromJson(Map<String, dynamic> j) => NotePage(
@@ -517,6 +534,7 @@ class NotePage {
         title: j['title'] as String?,
         inkLines: [for (final l in j['inkLines'] as List? ?? []) InkLine.fromJson(l as Map<String, dynamic>)],
         inkKey: j['inkKey'] as String?,
+        answers: j['answers'] as String?,
       );
 
 
@@ -597,6 +615,7 @@ class Notebook {
         deletedAt: deletedAt,
         lockHash: lockHash,
         examDate: examDate,
+        studyLog: Map.of(studyLog),
       );
 
   Map<String, dynamic> toJson() => {

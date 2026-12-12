@@ -4,8 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/models.dart';
 
-String dayKey(DateTime t) =>
-    '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
+String dayKey(DateTime t) => '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
 
 /// A Pomodoro timer: focus blocks (25 min) and breaks (5 min). Every full
 /// minute of focus is logged on the notebook, by day.

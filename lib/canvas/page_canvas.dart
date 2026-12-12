@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
@@ -29,7 +31,6 @@ class DocumentCanvas extends StatefulWidget {
     this.bottomInset = 80,
     this.onOpenLink,
     this.onAudioTap,
-    this.onFingerScroll,
     this.onTapGesture,
   });
   final NotebookController c;
@@ -41,10 +42,6 @@ class DocumentCanvas extends StatefulWidget {
 
   /// Tapping ink that has a recording time (when tap-to-play is on).
   final ValueChanged<Stroke>? onAudioTap;
-
-  /// A finger tried to write on a device where no pen was ever used: fingers
-  /// only scroll, so the screen can say how to let them draw.
-  final VoidCallback? onFingerScroll;
 
   /// A two- or three-finger tap undid or redid something ("Undo"/"Redo").
   final ValueChanged<String>? onTapGesture;
@@ -89,6 +86,20 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   late final Ticker _ticker = createTicker(_onFling);
   Simulation? _flingX, _flingY;
   Duration? _flingStart;
+
+  /// An eased move of the whole view (snap back after zooming out too far,
+  /// fit width): from, to, and how long.
+  (double, Offset, double, Offset)? _glide;
+  static const _glideMs = 240.0;
+
+  /// Bumped when only the view moved. Panning and zooming repaint just the
+  /// transform; pages are rebuilt only when different ones come into view.
+  final _viewTick = ValueNotifier<int>(0);
+  (int, int) _builtRange = (-1, -1);
+
+  /// The zoom level shown briefly while pinching ("150%").
+  final _zoomLabel = ValueNotifier<String?>(null);
+  Timer? _zoomLabelTimer;
 
   // ---- layout ----------------------------------------------------------------
 
@@ -203,6 +214,72 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     }
   }
 
+  /// Pages close enough to the screen to be built.
+  (int, int) _rangeNow() {
+    if (_viewport.isEmpty || _tops.isEmpty) return (-1, -1);
+    final visible = Rect.fromPoints(_toDoc(Offset.zero), _toDoc(_viewport.bottomRight(Offset.zero)))
+        .inflate(math.max(_viewport.width, _viewport.height) / _scale * 0.6);
+    var first = -1, last = -1;
+    for (var i = 0; i < _tops.length; i++) {
+      if (!visible.overlaps(_pageRect(i))) continue;
+      if (first < 0) first = i;
+      last = i;
+    }
+    return (first, last);
+  }
+
+  /// Call after changing [_offset] or [_scale] outside build.
+  void _moved() {
+    _clamp();
+    _reportView();
+    if (_rangeNow() != _builtRange) {
+      setState(() {});
+    } else {
+      _viewTick.value++;
+    }
+  }
+
+  /// Tells the minimap what part of the page is on screen.
+  void _reportView() {
+    if (_tops.isEmpty || c.pageIndex >= _tops.length) return;
+    final origin = _pageOrigin(c.pageIndex);
+    final seen = Rect.fromPoints(_toDoc(Offset.zero) - origin, _toDoc(_viewport.bottomRight(Offset.zero)) - origin);
+    if (c.viewRect.value != seen) c.viewRect.value = seen;
+  }
+
+  void _showZoom() {
+    _zoomLabel.value = '${(_scale / _fitScale * 100).round()}%';
+    _zoomLabelTimer?.cancel();
+    _zoomLabelTimer = Timer(const Duration(milliseconds: 900), () => _zoomLabel.value = null);
+  }
+
+  /// Eases the view to [scale] and [offset].
+  void _glideTo(double scale, Offset offset) {
+    _flingX = _flingY = null;
+    _glide = (_scale, _offset, scale, offset);
+    _flingStart = null;
+    _ticker
+      ..stop()
+      ..start();
+  }
+
+  /// After a pinch: zoomed out past "fit" springs back to it, around the
+  /// same spot.
+  void _settleZoom(Offset focal) {
+    final fit = _fitScale;
+    final target = _scale.clamp(fit, 8.0);
+    if ((target - _scale).abs() < 0.001) return;
+    final docPt = _toDoc(focal);
+    final from = (_scale, _offset);
+    _scale = target;
+    _offset = focal - docPt * target;
+    _clamp();
+    final to = (_scale, _offset);
+    _scale = from.$1;
+    _offset = from.$2;
+    _glideTo(to.$1, to.$2);
+  }
+
   void _jumpTo(int i) {
     _ticker.stop();
     setState(() {
@@ -216,10 +293,15 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   void initState() {
     super.initState();
     c.onJumpToPage = _jumpTo;
-    c.onFitWidth = () => setState(() {
-          _fit(toPage: _visiblePage);
-          _clamp();
-        });
+    c.onFitWidth = () {
+      final from = (_scale, _offset);
+      _fit(toPage: _visiblePage);
+      _clamp();
+      final to = (_scale, _offset);
+      _scale = from.$1;
+    _offset = from.$2;
+      _glideTo(to.$1, to.$2);
+    };
   }
 
   @override
@@ -227,6 +309,9 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     if (c.onJumpToPage == _jumpTo) c.onJumpToPage = null;
     c.onFitWidth = null;
     _ticker.dispose();
+    _zoomLabelTimer?.cancel();
+    _viewTick.dispose();
+    _zoomLabel.dispose();
     super.dispose();
   }
 
@@ -239,6 +324,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       final here = _pageAt(_toDoc(_viewport.center(Offset.zero)));
       final to = (px.dx < -300 ? here + 1 : px.dx > 300 ? here - 1 : here).clamp(0, _tops.length - 1);
       final target = _offsetFor(to);
+      _glide = null;
       _flingX = SpringSimulation(
           SpringDescription.withDampingRatio(mass: 1, stiffness: 260, ratio: 1), _offset.dx, target.dx, px.dx);
       _flingY = SpringSimulation(
@@ -250,6 +336,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       return;
     }
     if (px.distance < 200) return;
+    _glide = null;
     _flingX = FrictionSimulation(0.12, _offset.dx, px.dx);
     _flingY = FrictionSimulation(0.12, _offset.dy, px.dy);
     _flingStart = null;
@@ -261,11 +348,21 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   void _onFling(Duration elapsed) {
     _flingStart ??= elapsed;
     final t = (elapsed - _flingStart!).inMicroseconds / 1e6;
-    final fx = _flingX!, fy = _flingY!;
-    setState(() {
-      _offset = Offset(fx.x(t), fy.x(t));
-      _clamp();
-    });
+    if (_glide case (final s0, final o0, final s1, final o1)) {
+      final k = Curves.easeOutCubic.transform((t * 1000 / _glideMs).clamp(0.0, 1.0));
+      _scale = s0 + (s1 - s0) * k;
+      _offset = Offset.lerp(o0, o1, k)!;
+      _moved();
+      if (k >= 1) {
+        _glide = null;
+        _ticker.stop();
+      }
+      return;
+    }
+    final fx = _flingX, fy = _flingY;
+    if (fx == null || fy == null) return _ticker.stop();
+    _offset = Offset(fx.x(t), fy.x(t));
+    _moved();
     if (fx.isDone(t) && fy.isDone(t)) _ticker.stop();
   }
 
@@ -318,7 +415,6 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   int _tapFingers = 0;
   bool _tapMoved = false;
   final Map<int, Offset> _touchStart = {};
-  bool _hinted = false;
 
   void _noteTouchDown(PointerDownEvent e) {
     if (_touches.isEmpty && _toolPointer == null) {
@@ -332,6 +428,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   void _onDown(PointerDownEvent e) {
     _ticker.stop();
+    _glide = null;
     _notePen(e);
     final local = e.localPosition;
     final touch = e.kind == PointerDeviceKind.touch;
@@ -371,7 +468,9 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     _downTime = DateTime.now();
 
     final link = c.tool == Tool.text ? null : c.linkAt(p);
-    final isEraser = e.kind == PointerDeviceKind.invertedStylus || _barrelButton(e) || c.tool == Tool.eraser;
+    final isEraser = e.kind == PointerDeviceKind.invertedStylus ||
+        (c.sideButtonErases && _barrelButton(e)) ||
+        c.tool == Tool.eraser;
     if (link != null && !isEraser && c.tool != Tool.lasso) {
       _mode = _Mode.tap;
     } else if (c.tapToPlay && !isEraser) {
@@ -450,13 +549,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     if (_ignored.contains(e.pointer)) return;
     final local = e.localPosition;
     final start = _touchStart[e.pointer];
-    if (start != null && (local - start).distance > 14) {
-      _tapMoved = true;
-      if (!_hinted && c.stylusOnly && !c.penEverSeen && _touches.length == 1 && _isInkTool) {
-        _hinted = true;
-        widget.onFingerScroll?.call();
-      }
-    }
+    if (start != null && (local - start).distance > 14) _tapMoved = true;
     if (e.pointer == _toolPointer && _mode != _Mode.navigate) {
       final p = _onActivePage(local);
       switch (_mode) {
@@ -491,10 +584,8 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   void _navigate(Map<int, Offset> before, Map<int, Offset> after) {
     if (after.length == 1) {
-      setState(() {
-        _offset += after.values.first - before.values.first;
-        _clamp();
-      });
+      _offset += after.values.first - before.values.first;
+      _moved();
       return;
     }
     final ids = after.keys.take(2).toList();
@@ -502,16 +593,21 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     final a1 = after[ids[0]]!, b1 = after[ids[1]]!;
     final c0 = (a0 + b0) / 2, c1 = (a1 + b1) / 2;
     final d0 = (a0 - b0).distance, d1 = (a1 - b1).distance;
-    final newScale = d0 > 0 ? (_scale * d1 / d0).clamp(0.2, 6.0) : _scale;
+    // Past the limits the pinch gets stiffer instead of stopping dead.
+    final fit = _fitScale, lo = fit * 0.6, hi = 8.0;
+    var newScale = d0 > 0 ? _scale * d1 / d0 : _scale;
+    if (newScale < lo) newScale = lo - (lo - newScale) * 0.25;
+    if (newScale > hi) newScale = hi + (newScale - hi) * 0.25;
+    newScale = newScale.clamp(fit * 0.4, 10.0);
     final docPt = _toDoc(c0);
-    setState(() {
-      _scale = newScale;
-      _offset = c1 - docPt * _scale;
-      _clamp();
-    });
+    _scale = newScale;
+    _offset = c1 - docPt * _scale;
+    _pinchFocal = c1;
+    if ((d1 - d0).abs() > 0.01) _showZoom();
+    _moved();
   }
 
-  bool get _isInkTool => c.tool == Tool.pen || c.tool == Tool.highlighter;
+  Offset? _pinchFocal;
 
   void _onUp(PointerEvent e) {
     _notePen(e);
@@ -531,7 +627,12 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     _fingerDownAt = null;
     _touches.remove(e.pointer);
     final tracker = _trackers.remove(e.pointer);
-    if (wasNav && _touches.isEmpty && tracker != null && e is PointerUpEvent) {
+    if (wasNav && _touches.length == 1 && _pinchFocal != null) {
+      // A pinch just ended: settle the zoom.
+      _settleZoom(_pinchFocal!);
+      _pinchFocal = null;
+    }
+    if (wasNav && _touches.isEmpty && tracker != null && e is PointerUpEvent && _glide == null) {
       _startFling(tracker.getVelocity());
     }
     if (e.pointer != _toolPointer) return;
@@ -593,8 +694,9 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       return false;
     }
     _tapGestureAt = null;
-    final quick = DateTime.now().difference(at).inMilliseconds < 350;
-    if (!quick || _tapMoved || _tapFingers < 2 || _tapFingers > 3) return false;
+    final quick = DateTime.now().difference(at).inMilliseconds < 300;
+    final penAway = DateTime.now().difference(_penActiveAt).inMilliseconds > 1500;
+    if (!c.tapGestures || !quick || !penAway || _tapMoved || _tapFingers < 2 || _tapFingers > 3) return false;
     _touches.remove(e.pointer);
     _trackers.remove(e.pointer);
     if (_toolPointer == e.pointer) _cancelToolGesture();
@@ -621,6 +723,8 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   /// A one-finger tap when fingers only scroll: reveal tape, open a link.
   void _fingerTap(Offset local) {
+    // A hand brushing the glass while writing must not flip tape or boxes.
+    if (_penSeen && DateTime.now().difference(_penActiveAt).inMilliseconds < 1500) return;
     final (index, p) = _hit(local);
     if (index != c.pageIndex) c.activatePage(index);
     final tape = c.tapeAt(p);
@@ -633,12 +737,23 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   }
 
   void _onSignal(PointerSignalEvent e) {
-    if (e is PointerScrollEvent) {
-      setState(() {
-        _offset -= e.scrollDelta;
-        _clamp();
-      });
+    final ctrl = HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
+    if (e is PointerScrollEvent && ctrl) {
+      _zoomAround(e.localPosition, math.pow(0.998, e.scrollDelta.dy).toDouble());
+    } else if (e is PointerScrollEvent) {
+      _offset -= e.scrollDelta;
+      _moved();
+    } else if (e is PointerScaleEvent) {
+      _zoomAround(e.localPosition, e.scale);
     }
+  }
+
+  void _zoomAround(Offset focal, double factor) {
+    final docPt = _toDoc(focal);
+    _scale = (_scale * factor).clamp(_fitScale * 0.98, 8.0);
+    _offset = focal - docPt * _scale;
+    _showZoom();
+    _moved();
   }
 
   // ---- build -------------------------------------------------------------------
@@ -672,32 +787,29 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
         _clamp();
       }
       // Tell the minimap what part of the page is on screen.
-      final origin = _pageOrigin(c.pageIndex);
-      final seen = Rect.fromPoints(_toDoc(Offset.zero) - origin, _toDoc(_viewport.bottomRight(Offset.zero)) - origin);
-      if (c.viewRect.value != seen) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) c.viewRect.value = seen;
-        });
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _reportView();
+      });
 
-      // Only build pages near the screen so long PDFs stay smooth.
-      final visible = Rect.fromPoints(_toDoc(Offset.zero), _toDoc(_viewport.bottomRight(Offset.zero)))
-          .inflate(math.max(_viewport.width, _viewport.height) / _scale * 0.6);
+      // Only build pages near the screen so long PDFs stay smooth. Each page
+      // is its own layer, so moving the view never repaints the pages.
       final pages = c.notebook.pages;
       final children = <Widget>[];
-      for (var i = 0; i < pages.length; i++) {
-        if (!visible.overlaps(_pageRect(i))) continue;
+      final (first, last) = _builtRange = _rangeNow();
+      for (var i = math.max(0, first); i <= last; i++) {
         final o = _pageOrigin(i);
         children.add(Positioned(
           left: o.dx,
           top: o.dy,
-          child: _PageView(
-            key: ValueKey(pages[i].id),
-            page: pages[i],
-            c: c,
-            active: i == c.pageIndex,
-            assetsDir: widget.assetsDir,
-            eraserAt: i == c.pageIndex ? _eraserAt : null,
+          child: RepaintBoundary(
+            child: _PageView(
+              key: ValueKey(pages[i].id),
+              page: pages[i],
+              c: c,
+              active: i == c.pageIndex,
+              assetsDir: widget.assetsDir,
+              eraserAt: i == c.pageIndex ? _eraserAt : null,
+            ),
           ),
         ));
       }
@@ -721,10 +833,14 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
                 Positioned(
                   left: 0,
                   top: 0,
-                  child: Transform(
-                    transform: Matrix4.identity()
-                      ..translateByDouble(_offset.dx, _offset.dy, 0, 1)
-                      ..scaleByDouble(_scale, _scale, 1, 1),
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _viewTick,
+                    builder: (context, _, child) => Transform(
+                      transform: Matrix4.identity()
+                        ..translateByDouble(_offset.dx, _offset.dy, 0, 1)
+                        ..scaleByDouble(_scale, _scale, 1, 1),
+                      child: child,
+                    ),
                     child: SizedBox(
                       width: _docWidth,
                       height: _docHeight,
@@ -736,6 +852,32 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
             ),
           )),
           if (c.rulerOn && _rulerCenter != null) _buildRuler(),
+          Positioned(
+            top: widget.topInset + 8,
+            left: 0,
+            right: 0,
+            child: IgnorePointer(
+              child: Center(
+                child: ValueListenableBuilder<String?>(
+                  valueListenable: _zoomLabel,
+                  builder: (context, label, _) => AnimatedOpacity(
+                    opacity: label == null ? 0 : 1,
+                    duration: const Duration(milliseconds: 160),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.66), borderRadius: BorderRadius.circular(16)),
+                      child: Text(label ?? '',
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: [FontFeature.tabularFigures()])),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ]),
       );
     });
@@ -891,6 +1033,12 @@ class _PageView extends StatelessWidget {
             ),
           ),
         ),
+        if (page.answers != null && c.showAnswers)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Image.file(File('$assetsDir/${page.answers}'), fit: BoxFit.fill, gaplessPlayback: true),
+            ),
+          ),
         if (page.checked.isNotEmpty)
           Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: CheckPainter(page)))),
         if (page.tapes.isNotEmpty && !hideTapes)

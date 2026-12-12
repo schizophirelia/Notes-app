@@ -136,4 +136,19 @@ abstract final class AppIcons {
   static const apiKey = IconData(0xe2d6, fontFamily: 'PhosphorRegular'); // key
   static const meter = IconData(0xe628, fontFamily: 'PhosphorRegular'); // gauge
   static const send = IconData(0xe396, fontFamily: 'PhosphorFill'); // paperPlaneRight
+
+  // Round 4
+  static const focus = IconData(0xe1d0, fontFamily: 'PhosphorRegular'); // cornersOut
+  static const unfocus = IconData(0xe1ce, fontFamily: 'PhosphorRegular'); // cornersIn
+  static const caretDown = IconData(0xe136, fontFamily: 'PhosphorBold'); // caretDown
+  static const typed = IconData(0xe6ee, fontFamily: 'PhosphorRegular'); // textAa
+  static const colour = IconData(0xe6c8, fontFamily: 'PhosphorRegular'); // palette
+  static const stats = IconData(0xe150, fontFamily: 'PhosphorRegular'); // chartBar
+  static const streak = IconData(0xe242, fontFamily: 'PhosphorFill'); // fire
+  static const answerKey = IconData(0xe2d6, fontFamily: 'PhosphorFill'); // key
+  static const exam = IconData(0xe62c, fontFamily: 'PhosphorRegular'); // graduationCap
+  static const history = IconData(0xe1a0, fontFamily: 'PhosphorRegular'); // clockCounterClockwise
+  static const autoSort = IconData(0xe260, fontFamily: 'PhosphorRegular'); // folders
+  static const eye = IconData(0xe220, fontFamily: 'PhosphorRegular'); // eye
+  static const eyeOff = IconData(0xe224, fontFamily: 'PhosphorRegular'); // eyeSlash
 }

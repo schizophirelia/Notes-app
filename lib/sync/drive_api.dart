@@ -37,12 +37,16 @@ class DriveError implements Exception {
 }
 
 class DriveFile {
-  DriveFile(this.id, this.name, this.props, this.modified, {this.size});
+  DriveFile(this.id, this.name, this.props, this.modified, {this.size, this.description = ''});
   final String id;
   final String name;
   final Map<String, String> props;
   final DateTime? modified;
   final int? size;
+
+  /// Free text set in Drive. Claude writes "folder: Anatomy/Practicals" here
+  /// to say where a PDF belongs.
+  final String description;
 
   String? get key => props['key'];
 
@@ -52,7 +56,19 @@ class DriveFile {
         ((j['appProperties'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
         DateTime.tryParse((j['modifiedTime'] as String?) ?? ''),
         size: int.tryParse('${j['size'] ?? ''}'),
+        description: (j['description'] as String?) ?? '',
       );
+}
+
+/// One saved version of a file in Drive.
+class DriveRevision {
+  DriveRevision(this.id, this.modified, {this.size, this.kept = false});
+  final String id;
+  final DateTime modified;
+  final int? size;
+
+  /// Kept for good (Drive otherwise drops old versions after 30 days).
+  final bool kept;
 }
 
 /// Returns a current access token. [refresh] asks for a new one after a 401.
@@ -66,7 +82,7 @@ class DriveApi {
 
   static const _api = 'https://www.googleapis.com/drive/v3';
   static const _upload = 'https://www.googleapis.com/upload/drive/v3';
-  static const _fields = 'id,name,appProperties,modifiedTime,size';
+  static const _fields = 'id,name,appProperties,modifiedTime,size,description';
 
   Future<http.Response> _send(String method, Uri url, {Map<String, String>? headers, Object? body}) async {
     for (var attempt = 0; attempt < 2; attempt++) {
@@ -148,6 +164,52 @@ class DriveApi {
     final files = await list("'$folderId' in parents and mimeType='application/pdf' and trashed=false");
     files.sort((a, b) => (b.modified ?? DateTime(0)).compareTo(a.modified ?? DateTime(0)));
     return files;
+  }
+
+  /// Folders directly inside [folderId].
+  Future<List<DriveFile>> foldersIn(String folderId) =>
+      list("'$folderId' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false");
+
+  /// Every PDF under [folderId], with the subfolder path it sits in
+  /// (["Anatomy", "Practicals"]), up to [depth] folders deep.
+  Future<List<(DriveFile, List<String>)>> pdfsUnder(String folderId, {int depth = 3, List<String> path = const []}) async {
+    final out = [for (final f in await pdfsIn(folderId)) (f, path)];
+    if (depth > 0) {
+      for (final sub in await foldersIn(folderId)) {
+        out.addAll(await pdfsUnder(sub.id, depth: depth - 1, path: [...path, sub.name]));
+      }
+    }
+    return out;
+  }
+
+  /// The saved versions of a file, newest first.
+  Future<List<DriveRevision>> revisions(String fileId) async {
+    final url = Uri.parse('$_api/files/$fileId/revisions')
+        .replace(queryParameters: {'fields': 'revisions(id,modifiedTime,size,keepForever)', 'pageSize': '200'});
+    final j = jsonDecode((await _send('GET', url)).body) as Map<String, dynamic>;
+    final out = [
+      for (final r in (j['revisions'] as List?) ?? const [])
+        DriveRevision(
+          (r as Map)['id'] as String,
+          DateTime.tryParse((r['modifiedTime'] as String?) ?? '') ?? DateTime(0),
+          size: int.tryParse('${r['size'] ?? ''}'),
+          kept: r['keepForever'] == true,
+        ),
+    ];
+    out.sort((a, b) => b.modified.compareTo(a.modified));
+    return out;
+  }
+
+  Future<Uint8List> downloadRevision(String fileId, String revisionId) async =>
+      (await _send('GET', Uri.parse('$_api/files/$fileId/revisions/$revisionId?alt=media'))).bodyBytes;
+
+  /// Keeps the file's current version for good.
+  Future<void> keepLatest(String fileId) async {
+    final j = jsonDecode((await _send('GET', Uri.parse('$_api/files/$fileId?fields=headRevisionId'))).body) as Map;
+    final rev = j['headRevisionId'] as String?;
+    if (rev == null) return;
+    await _send('PATCH', Uri.parse('$_api/files/$fileId/revisions/$rev?fields=id'),
+        headers: {'Content-Type': 'application/json'}, body: jsonEncode({'keepForever': true}));
   }
 
   /// Files directly inside [folderId].

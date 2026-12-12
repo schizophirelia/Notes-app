@@ -60,6 +60,40 @@ void main() {
     expect(pdfs.where((p) => p.isNew).length, 2);
   });
 
+  test('PDFs in Drive subfolders, or tagged with a folder, sort into matching app folders; answer keys pair up',
+      () async {
+    final store = _store();
+    final anatomy = drive.addFolder('Anatomy', parent: folder);
+    final prac = drive.addFolder('Practicals', parent: anatomy);
+    drive.addPdf(prac, 'Bones sheet.pdf', [1], modified: DateTime(2026, 12, 11));
+    drive.addPdf(prac, 'Bones sheet - answers.pdf', [2], modified: DateTime(2026, 12, 11));
+    drive.addPdf(folder, 'Cells quiz.pdf', [3], description: 'folder: Biology/Cells');
+    drive.addPdf(folder, 'Monkey facts.pdf', [4]);
+
+    final pdfs = await DriveInbox(store, inboxApi()).list();
+    final byTitle = {for (final p in pdfs) p.title: p};
+    expect(byTitle.keys, isNot(contains('Bones sheet - answers')));
+    expect(byTitle['Bones sheet']!.path, ['Anatomy', 'Practicals']);
+    expect(byTitle['Bones sheet']!.answers?.name, 'Bones sheet - answers.pdf');
+    expect(byTitle['Cells quiz']!.path, ['Biology', 'Cells']);
+    expect(byTitle['Monkey facts']!.answers, isNull);
+    expect(DriveInbox.answerKeyFor('Monkey.pdf'), isNull);
+    expect(DriveInbox.answerKeyFor('Sheet 2 (Mark scheme).pdf'), 'Sheet 2');
+
+    // Folders are made once and reused.
+    final a = await sortedFolderFor(store, ['Anatomy', 'Practicals'], 'Bones sheet');
+    final b = await sortedFolderFor(store, ['anatomy', 'Practicals'], 'Other');
+    expect(a, b);
+    final folders = await store.loadFolders();
+    final top = folders.firstWhere((f) => f.name == 'Anatomy');
+    expect(top.parentId, isNull);
+    expect(folders.firstWhere((f) => f.id == a).parentId, top.id);
+    // No path: a subject named in the title wins, otherwise Inbox.
+    expect(await sortedFolderFor(store, const [], 'Anatomy practical sheet 1'), top.id);
+    final inboxId = await sortedFolderFor(store, const [], 'Random handout');
+    expect((await store.loadFolders()).firstWhere((f) => f.id == inboxId).name, 'Inbox');
+  });
+
   testWidgets('connect once, then open a PDF from Claude with one tap', (tester) async {
     tester.view.physicalSize = const Size(1600, 1100);
     tester.view.devicePixelRatio = 1;

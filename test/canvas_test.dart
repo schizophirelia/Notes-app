@@ -28,9 +28,9 @@ void main() {
     await tester.pump();
     expect(nb.pages.first.strokes, isEmpty);
     await tester.pump(const Duration(milliseconds: 300));
-    // ...and, on a device that never saw a pen, says how to let fingers draw.
-    expect(find.text('Let fingers draw'), findsOneWidget);
-    await tester.tap(find.text('Let fingers draw'));
+    // ...and shows no "pen only" message.
+    expect(find.byType(SnackBar), findsNothing);
+    await tester.tap(find.byTooltip('Pen only: fingers scroll and zoom'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Fingers draw too'), findsOneWidget);
     final f = await tester.startGesture(start + const Offset(0, 200), kind: PointerDeviceKind.touch);
@@ -118,7 +118,7 @@ void main() {
     expect(nb.pages[1].strokes.length, 1);
   });
 
-  testWidgets('toolbar collapses into a movable ball with pen and eraser', (tester) async {
+  testWidgets('toolbar collapses into a movable ball with pen, highlighter and eraser', (tester) async {
     tester.view.physicalSize = const Size(1600, 2200);
     tester.view.devicePixelRatio = 1;
     final store = LocalStore.at(Directory.systemTemp.createTempSync('nb'));
@@ -128,7 +128,8 @@ void main() {
 
     await tester.tap(find.byTooltip('Collapse toolbar'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Highlighter'), findsNothing);
+    expect(find.byTooltip('Lasso select'), findsNothing);
+    expect(find.byTooltip('Highlighter'), findsOneWidget);
     expect(find.byTooltip('Expand toolbar'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Eraser'));
@@ -153,6 +154,6 @@ void main() {
 
     await tester.tap(find.byTooltip('Expand toolbar'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Highlighter'), findsOneWidget);
+    expect(find.byTooltip('Lasso select'), findsOneWidget);
   });
 }

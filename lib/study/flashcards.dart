@@ -66,10 +66,12 @@ CardState schedule(CardState? old, Grade g, {DateTime? now}) {
   final s = old ?? CardState();
   switch (g) {
     case Grade.again:
-      return CardState(ease: math.max(1.3, s.ease - 0.2), intervalDays: 0, reps: 0, due: t.add(const Duration(minutes: 1)));
+      return CardState(
+          ease: math.max(1.3, s.ease - 0.2), intervalDays: 0, reps: 0, due: t.add(const Duration(minutes: 1)));
     case Grade.hard:
       final iv = math.max(1, (s.intervalDays * 1.2).round());
-      return CardState(ease: math.max(1.3, s.ease - 0.15), intervalDays: iv, reps: s.reps + 1, due: t.add(Duration(days: iv)));
+      return CardState(
+          ease: math.max(1.3, s.ease - 0.15), intervalDays: iv, reps: s.reps + 1, due: t.add(Duration(days: iv)));
     case Grade.good:
     case Grade.easy:
       var iv = s.reps == 0 ? 1 : (s.reps == 1 ? 3 : (s.intervalDays * s.ease).round());

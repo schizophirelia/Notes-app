@@ -41,6 +41,7 @@ class PenPreset {
   int get hashCode => Object.hash(highlighter, color, width, style);
 }
 
+/// The pen's starting colours (also its first quick colours).
 const List<int> kPalette = [
   0xFF111111, // black
   0xFF1E4FD8, // blue
@@ -50,11 +51,35 @@ const List<int> kPalette = [
   0xFFEF6C00, // orange
 ];
 
+/// Every pen colour in the pen's pop-up: a row of neutrals, then ten hues
+/// from deep to light.
+const List<int> kPenColors = [
+  // neutrals and earth tones
+  0xFF111111, 0xFF424242, 0xFF757575, 0xFFBDBDBD, 0xFFFFFFFF, //
+  0xFF3E2723, 0xFF6D4C41, 0xFFA1887F, 0xFF0D1B4C, 0xFF1B3A2F, //
+  // deep
+  0xFFB71C1C, 0xFFE65100, 0xFFF57F17, 0xFF1B5E20, 0xFF00695C, //
+  0xFF01579B, 0xFF0D47A1, 0xFF283593, 0xFF4A148C, 0xFF880E4F, //
+  // bright
+  0xFFE53935, 0xFFFB8C00, 0xFFFDD835, 0xFF43A047, 0xFF00897B, //
+  0xFF039BE5, 0xFF1E4FD8, 0xFF5C6BC0, 0xFF8E24AA, 0xFFD81B60, //
+  // soft
+  0xFFEF9A9A, 0xFFFFCC80, 0xFFFFF59D, 0xFFA5D6A7, 0xFF80CBC4, //
+  0xFF81D4FA, 0xFF90CAF9, 0xFF9FA8DA, 0xFFCE93D8, 0xFFF48FB1, //
+];
+
 const List<int> kHighlighterPalette = [
   0x66FFEB3B, // yellow
   0x6681D4FA, // blue
   0x66A5D6A7, // green
   0x66F48FB1, // pink
+];
+
+/// Every highlighter colour in the highlighter's pop-up.
+const List<int> kHighlighterColors = [
+  0x66FFEB3B, 0x66FFC107, 0x66FF9800, 0x66FF8A80, 0x66F48FB1, //
+  0x66CE93D8, 0x669FA8DA, 0x6681D4FA, 0x6680DEEA, 0x6680CBC4, //
+  0x66A5D6A7, 0x66C5E1A5, 0x66E6EE9C, 0x66BCAAA4, 0x66B0BEC5, //
 ];
 
 /// All editing state for one open notebook: current tool, the page being
@@ -95,6 +120,32 @@ class NotebookController extends ChangeNotifier {
 
   /// Whether a pen has ever been used in this app (remembered).
   bool penEverSeen = false;
+
+  /// Two-finger tap undoes, three-finger tap redoes. Off by default: a
+  /// resting hand can look like a two-finger tap.
+  bool tapGestures = false;
+
+  /// Holding the pen's side button erases.
+  bool sideButtonErases = true;
+
+  /// Eraser size (radius in page units).
+  double eraserRadius = 14;
+
+  /// Answer keys are hidden until you ask for them.
+  bool showAnswers = false;
+  bool get hasAnswers => notebook.pages.any((p) => p.answers != null);
+
+  void toggleAnswers() {
+    showAnswers = !showAnswers;
+    notifyListeners();
+  }
+
+  /// Whole-stroke eraser (true) or one that rubs out only what it touches.
+  bool eraseWhole = true; // pref 'eraseWhole'
+
+  /// Colours used most recently, newest first: the quick colours in the bar.
+  List<int> recentPenColors = [...kPalette.take(3)];
+  List<int> recentHighlighterColors = [...kHighlighterPalette.take(3)];
 
   /// Stroke currently being drawn (not yet on the page).
   Stroke? liveStroke;
@@ -265,12 +316,26 @@ class NotebookController extends ChangeNotifier {
     // 'penOnly' replaced 'stylusOnly' when pen-only became the default.
     stylusOnly = p['penOnly'] as bool? ?? true;
     penEverSeen = p['penSeen'] as bool? ?? false;
+    tapGestures = p['tapGestures'] as bool? ?? false;
+    sideButtonErases = p['sideButton'] as bool? ?? true;
+    eraserRadius = (p['eraserSize'] as num? ?? 14).toDouble();
+    eraseWhole = p['eraseWhole'] as bool? ?? true;
+    if (p['recentPen'] case final List l when l.isNotEmpty) recentPenColors = [for (final c in l) c as int];
+    if (p['recentHl'] case final List l when l.isNotEmpty) recentHighlighterColors = [for (final c in l) c as int];
+    if (p['penColor'] case final int v) penColor = v;
+    if (p['penWidth'] case final num v) penWidth = v.toDouble();
+    if (p['hlColor'] case final int v) highlighterColor = v;
+    if (p['hlWidth'] case final num v) highlighterWidth = v.toDouble();
     penStyle = StrokeTool.values.asNameMap()[p['penStyle']] ?? StrokeTool.pen;
     if (!penStyle.isInk) penStyle = StrokeTool.pen;
+    _penPrefsLoaded = true;
     notifyListeners();
   }
 
+  bool _penPrefsLoaded = false;
+
   Future<void> _savePenPrefs() async {
+    if (!_penPrefsLoaded) return; // don't overwrite saved choices with defaults
     final p = await store.loadPrefs();
     p['customColors'] = customColors;
     p['customHighlighterColors'] = customHighlighterColors;
@@ -280,6 +345,16 @@ class NotebookController extends ChangeNotifier {
     p['penStyle'] = penStyle.name;
     p['penOnly'] = stylusOnly;
     p['penSeen'] = penEverSeen;
+    p['tapGestures'] = tapGestures;
+    p['sideButton'] = sideButtonErases;
+    p['eraserSize'] = eraserRadius;
+    p['eraseWhole'] = eraseWhole;
+    p['recentPen'] = recentPenColors;
+    p['recentHl'] = recentHighlighterColors;
+    p['penColor'] = penColor;
+    p['penWidth'] = penWidth;
+    p['hlColor'] = highlighterColor;
+    p['hlWidth'] = highlighterWidth;
     await store.savePrefs(p);
   }
 
@@ -436,17 +511,61 @@ class NotebookController extends ChangeNotifier {
   void setColor(int c) {
     if (tool == Tool.highlighter) {
       highlighterColor = c;
+      _remember(recentHighlighterColors, c);
     } else {
       penColor = c;
-      if (tool != Tool.pen) tool = Tool.pen;
+      _remember(recentPenColors, c);
+      if (tool != Tool.pen && tool != Tool.lasso) tool = Tool.pen;
     }
     if (selection.isNotEmpty) recolorSelection(c);
     notifyListeners();
+    _savePenPrefs();
   }
 
-  void setWidth(double w) {
+  /// Keeps the three quick colours: a colour already there stays in place,
+  /// a new one replaces the oldest.
+  static void _remember(List<int> recent, int c) {
+    if (recent.contains(c)) return;
+    recent.insert(0, c);
+    while (recent.length > 3) {
+      recent.removeLast();
+    }
+  }
+
+  void toggleTapGestures() {
+    tapGestures = !tapGestures;
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  void toggleSideButtonErases() {
+    sideButtonErases = !sideButtonErases;
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  void setEraserRadius(double r) {
+    eraserRadius = r;
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  void setEraseWhole(bool whole) {
+    eraseWhole = whole;
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  void setSmoothing(int level) {
+    smoothing = level.clamp(0, 2);
+    notifyListeners();
+    _savePenPrefs();
+  }
+
+  /// [save] is false while a size slider is dragged; the last value saves.
+  void setWidth(double w, {bool save = true}) {
     if (selection.isNotEmpty) {
-      setSelectionWidth(w);
+      if (save) setSelectionWidth(w);
       return;
     }
     if (tool == Tool.highlighter) {
@@ -455,7 +574,10 @@ class NotebookController extends ChangeNotifier {
       penWidth = w;
     }
     notifyListeners();
+    if (save) _savePenPrefs();
   }
+
+  void savePenSettings() => _savePenPrefs();
 
   void toggleStylusOnly() {
     stylusOnly = !stylusOnly;
@@ -463,8 +585,7 @@ class NotebookController extends ChangeNotifier {
     _savePenPrefs();
   }
 
-  /// Called when a pen is used. Remembers that this device has one, so the
-  /// "fingers only scroll" hint is never shown to pen users.
+  /// Called when a pen is used. Remembers that this device has one.
   void penDetected() {
     if (penEverSeen) return;
     penEverSeen = true;
@@ -584,15 +705,17 @@ class NotebookController extends ChangeNotifier {
 
   bool _erasing = false;
 
-  void eraseAt(Offset p, {double radius = 14}) {
+  void eraseAt(Offset p, {double? radius}) {
+    final r = radius ?? eraserRadius;
+    if (!eraseWhole && radius == null) return _rubOut(p, r);
     final hit = <Stroke>[];
     for (final s in page.strokes) {
-      if (!s.bounds.inflate(radius).contains(p)) continue;
+      if (!s.bounds.inflate(r).contains(p)) continue;
       final pts = s.points;
       for (var i = 0; i < pts.length; i++) {
         final a = pts[i].offset;
         final b = i + 1 < pts.length ? pts[i + 1].offset : a;
-        if (_distToSegment(p, a, b) <= radius + s.width / 2) {
+        if (_distToSegment(p, a, b) <= r + s.width / 2) {
           hit.add(s);
           break;
         }
@@ -610,6 +733,79 @@ class NotebookController extends ChangeNotifier {
   }
 
   void endErase() => _erasing = false;
+
+  /// The partial eraser: removes only the ink under it, splitting a stroke
+  /// into the pieces that are left.
+  void _rubOut(Offset p, double r) {
+    final changedStrokes = <Stroke, List<Stroke>>{};
+    for (final s in page.strokes) {
+      if (!s.bounds.inflate(r).contains(p)) continue;
+      final reach = r + s.width / 2;
+      final pts = s.points;
+      if (!pts.any((q) => (q.offset - p).distance <= reach) &&
+          !_segmentsNear(pts, p, reach)) {
+        continue;
+      }
+      // Densify long segments so a cut lands where the eraser is.
+      final dense = <InkPoint>[];
+      for (var i = 0; i < pts.length; i++) {
+        dense.add(pts[i]);
+        if (i + 1 < pts.length) {
+          final a = pts[i], b = pts[i + 1];
+          final steps = ((b.offset - a.offset).distance / math.max(2.0, r / 3)).floor();
+          for (var k = 1; k < steps; k++) {
+            final t = k / steps;
+            dense.add(InkPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.pressure + (b.pressure - a.pressure) * t));
+          }
+        }
+      }
+      final pieces = <Stroke>[];
+      var run = <InkPoint>[];
+      void flush() {
+        if (run.length >= 2) {
+          pieces.add(Stroke(points: run, color: s.color, width: s.width, tool: s.tool, audioId: s.audioId, audioMs: s.audioMs));
+        }
+        run = [];
+      }
+
+      for (final q in dense) {
+        if ((q.offset - p).distance <= reach) {
+          flush();
+        } else {
+          run.add(q);
+        }
+      }
+      flush();
+      changedStrokes[s] = pieces;
+    }
+    final stickers = page.stickers.where((s) => s.bounds.contains(p)).toList();
+    if (changedStrokes.isEmpty && stickers.isEmpty) return;
+    if (!_erasing) {
+      checkpoint();
+      _erasing = true;
+    }
+    final out = <Stroke>[];
+    for (final s in page.strokes) {
+      final pieces = changedStrokes[s];
+      if (pieces == null) {
+        out.add(s);
+      } else {
+        out.addAll(pieces);
+      }
+    }
+    page.strokes
+      ..clear()
+      ..addAll(out);
+    page.stickers.removeWhere(stickers.contains);
+    changed();
+  }
+
+  static bool _segmentsNear(List<InkPoint> pts, Offset p, double reach) {
+    for (var i = 0; i + 1 < pts.length; i++) {
+      if (_distToSegment(p, pts[i].offset, pts[i + 1].offset) <= reach) return true;
+    }
+    return false;
+  }
 
   static double _distToSegment(Offset p, Offset a, Offset b) {
     final ab = b - a;
@@ -1074,6 +1270,36 @@ class NotebookController extends ChangeNotifier {
     selection = {t.id};
     changed();
     return t.text;
+  }
+
+  /// Turns all the handwriting on this page into typed text, one text box
+  /// per written line, each where the line was. Returns how many lines.
+  Future<int> convertPageToText(Future<String> Function(List<Stroke>) recognize) async {
+    final ink = page.strokes.where((s) => s.tool.isInk).toList();
+    if (ink.isEmpty) return 0;
+    final made = <(List<Stroke>, String)>[];
+    for (final line in groupLinesForText(ink)) {
+      final t = (await recognize(line)).trim();
+      if (t.isNotEmpty) made.add((line, t));
+    }
+    if (made.isEmpty) return 0;
+    checkpoint();
+    final ids = <String>{};
+    for (final (line, text) in made) {
+      var box = line.first.bounds;
+      for (final s in line) {
+        box = box.expandToInclude(s.bounds);
+        ids.add(s.id);
+      }
+      final size = (box.height / 1.5).clamp(12.0, 64.0);
+      final t = TextBlock(
+          x: box.left, y: box.top, width: math.max(box.width + 40, 120), text: text, fontSize: size, color: line.first.color);
+      page.texts.add(t);
+    }
+    page.strokes.removeWhere((s) => ids.contains(s.id));
+    selection = {};
+    changed();
+    return made.length;
   }
 
   void startTextEdit(TextBlock t) => _textBefore = t.text;

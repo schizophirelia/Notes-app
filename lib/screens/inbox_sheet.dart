@@ -158,7 +158,7 @@ class _InboxDialogState extends State<_InboxDialog> {
             SwitchListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 24),
               title: const Text('Add new PDFs by themselves'),
-              subtitle: const Text('They go into the Inbox folder whenever the app opens'),
+              subtitle: const Text('Sorted into subject folders whenever the app opens'),
               value: _auto,
               onChanged: (v) {
                 setState(() => _auto = v);
@@ -275,7 +275,13 @@ class _PdfRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final details = [_ago(pdf.file.modified), _size(pdf.file.size)].where((s) => s.isNotEmpty).join(' · ');
+    final where = pdf.path.isEmpty ? null : pdf.path.join(' / ');
+    final details = [
+      _ago(pdf.file.modified),
+      _size(pdf.file.size),
+      if (where != null) '→ $where',
+      if (pdf.answers != null) 'with answer key',
+    ].where((s) => s.isNotEmpty).join(' · ');
     return Material(
       color: pdf.isNew ? scheme.primaryContainer.withValues(alpha: 0.35) : Colors.transparent,
       borderRadius: BorderRadius.circular(14),
@@ -284,7 +290,7 @@ class _PdfRow extends StatelessWidget {
         leading: Icon(AppIcons.pdf, color: pdf.isNew ? scheme.primary : context.pal.muted),
         title: Text(pdf.title, maxLines: 2, overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text(pdf.isNew ? (details.isEmpty ? 'New' : 'New · $details') : 'In your Inbox folder'),
+        subtitle: Text(pdf.isNew ? (details.isEmpty ? 'New' : 'New · $details') : 'Already in your notes'),
         trailing: pdf.isNew
             ? FilledButton.tonal(onPressed: busy ? null : onOpen, child: const Text('Open'))
             : TextButton.icon(

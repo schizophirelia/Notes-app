@@ -11,6 +11,8 @@ import 'package:study_app/models/models.dart';
 import 'package:study_app/screens/design_sheet.dart';
 import 'package:study_app/screens/library_screen.dart';
 import 'package:study_app/screens/notebook_screen.dart';
+import 'package:study_app/screens/stats_screen.dart';
+import 'package:study_app/study/exams.dart';
 import 'package:study_app/screens/split_screen.dart';
 import 'package:study_app/screens/study_screen.dart';
 import 'package:study_app/canvas/notebook_controller.dart';
@@ -448,7 +450,9 @@ void main() {
 
   testWidgets('colour picker', (tester) async {
     await openNotebook(tester, bio);
-    await tester.tap(find.byTooltip('More colours'));
+    await tester.tap(find.byTooltip('Pen'));
+    await settle(tester);
+    await tester.tap(find.byTooltip('Any colour…'));
     await settle(tester);
     await expectLater(find.byType(Overlay).first, matchesGoldenFile('out/11_color_picker.png'));
   });
@@ -473,7 +477,9 @@ void main() {
     await settle(tester);
     await tester.tap(find.text('Record audio'));
     await settle(tester);
-    await tester.tap(find.byTooltip('Pen settings'));
+    await tester.tap(find.byTooltip('More'));
+    await settle(tester);
+    await tester.tap(find.text('Writing'));
     await settle(tester);
     await tester.tap(find.text('Ruler'));
     await settle(tester);
@@ -830,11 +836,58 @@ void main() {
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/32_more_menu.png'));
   });
 
-  testWidgets('pen settings menu', (tester) async {
+  testWidgets('pen pop-up', (tester) async {
     await openOnLenovo(tester, bio);
-    await tester.tap(find.byTooltip('Pen settings'));
+    await tester.tap(find.byTooltip('Pen'));
     await settle(tester);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/33_pen_settings.png'));
+  });
+
+  testWidgets('highlighter and eraser pop-ups', (tester) async {
+    await openOnLenovo(tester, bio);
+    await tester.longPress(find.byTooltip('Highlighter'));
+    await settle(tester);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/34_highlighter_panel.png'));
+    await tester.tapAt(const Offset(20, 700));
+    await settle(tester);
+    await tester.longPress(find.byTooltip('Eraser'));
+    await settle(tester);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/35_eraser_panel.png'));
+  });
+
+  testWidgets('focus mode', (tester) async {
+    await openOnLenovo(tester, worksheet);
+    await tester.tap(find.byTooltip('Focus: hide the top and bottom bars'));
+    await settle(tester);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/36_focus_mode.png'));
+  });
+
+  testWidgets('study stats and exams', (tester) async {
+    await phone(tester, const Size(1600, 1100));
+    final now = DateTime.now();
+    await tester.runAsync(() async {
+      final nb = (await store.loadNotebook(bio.id))!;
+      for (var i = 0; i < 9; i++) {
+        final d = now.subtract(Duration(days: i));
+        nb.studyLog['${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}'] =
+            [35, 50, 20, 65, 0, 40, 25, 55, 30][i];
+      }
+      await store.save(nb);
+      await Exam.save(store, [
+        Exam(subject: 'Anatomy', date: DateTime(now.year, now.month, now.day + 2), time: 9 * 60, place: 'Hall B'),
+        Exam(subject: 'Biochemistry', date: DateTime(now.year, now.month, now.day + 19)),
+      ]);
+    });
+    await tester.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false, theme: theme(), home: StatsScreen(store: store)));
+    await settle(tester);
+    await expectLater(find.byType(StatsScreen), matchesGoldenFile('out/37_stats.png'));
+    await tester.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false, theme: theme(), home: LibraryScreen(store: store)));
+    await settle(tester);
+    await decodeImages(tester);
+    await settle(tester);
+    await expectLater(find.byType(LibraryScreen), matchesGoldenFile('out/38_library_streak.png'));
   });
 
 }

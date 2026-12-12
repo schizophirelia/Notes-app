@@ -59,6 +59,33 @@ class Importer {
     return pages;
   }
 
+  /// Stands in for the answer-key renderer in tests.
+  static Future<List<String>> Function(Importer importer, String notebookId, String path)? testAnswerRenderer;
+
+  /// Renders an answer-key PDF to see-through pictures (only the answers
+  /// show) and returns their asset names, one per page.
+  Future<List<String>> renderAnswers(String notebookId, String path) async {
+    if (testAnswerRenderer != null) return testAnswerRenderer!(this, notebookId, path);
+    final doc = await PdfDocument.openFile(path);
+    final out = <String>[];
+    try {
+      for (var i = 1; i <= doc.pagesCount; i++) {
+        final p = await doc.getPage(i);
+        try {
+          final h = _renderWidth * p.height / p.width;
+          final img = await p.render(
+              width: _renderWidth, height: h, format: PdfPageImageFormat.png, backgroundColor: '#00FFFFFF');
+          if (img != null) out.add(await store.addAsset(notebookId, img.bytes, 'png'));
+        } finally {
+          await p.close();
+        }
+      }
+    } finally {
+      await doc.close();
+    }
+    return out;
+  }
+
   Future<NotePage?> pickPhoto(String notebookId, {required bool camera}) async {
     final x = await ImagePicker().pickImage(
       source: camera ? ImageSource.camera : ImageSource.gallery,

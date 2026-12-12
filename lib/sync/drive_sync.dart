@@ -29,6 +29,9 @@ class SyncState {
   set notebooks(int v) => raw['notebooks'] = v;
   Map<String, dynamic> get hashes => (raw['hashes'] as Map<String, dynamic>?) ?? (raw['hashes'] = <String, dynamic>{});
 
+  /// Day each notebook last had a version kept for good ('nb:ID' -> 2026-12-12).
+  Map<String, dynamic> get kept => (raw['kept'] as Map<String, dynamic>?) ?? (raw['kept'] = <String, dynamic>{});
+
   static Future<SyncState> load(LocalStore store) async {
     final p = await store.loadPrefs();
     return SyncState(Map<String, dynamic>.from((p['driveSync'] as Map?) ?? const {}));
@@ -91,8 +94,18 @@ class DriveSync {
       if (!await nbFile.exists()) continue;
       final key = 'nb:${m.id}';
       live.add(key);
+      final before = uploaded;
       await put(key, '${m.id}.notebook.json', await nbFile.readAsBytes(), 'application/json',
           {'kind': 'notebook', 'nb': m.id});
+      // Version history: one version a day is kept for good; Drive keeps the
+      // rest for 30 days.
+      final today = DateTime.now().toIso8601String().substring(0, 10);
+      if (uploaded > before && state.kept[key] != today) {
+        try {
+          await api.keepLatest(remote[key]!.id);
+          state.kept[key] = today;
+        } catch (_) {}
+      }
       final dir = store.assetsDir(m.id);
       if (!await dir.exists()) continue;
       await for (final e in dir.list()) {

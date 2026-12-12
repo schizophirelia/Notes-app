@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../data/local_store.dart';
 import '../import/importer.dart';
 import '../models/models.dart';
+import '../search/handwriting.dart' show indexHandwriting;
+import '../study/exams.dart';
+import '../study/study_stats.dart';
 import '../services/app_version.dart';
 import '../services/language.dart' show addToGoogleCalendar;
 import '../services/launch_actions.dart';
@@ -18,6 +21,7 @@ import 'design_sheet.dart';
 import 'inbox_sheet.dart';
 import 'lock.dart';
 import 'notebook_screen.dart';
+import 'stats_screen.dart';
 import 'sync_sheet.dart';
 
 /// What the main area shows.
@@ -62,6 +66,53 @@ Color tagColor(String tag) {
 }
 
 /// "Exam in 12 days", "Exam tomorrow"…, or null when there is no upcoming exam.
+/// Where a PDF from Claude goes. [path] is its Drive subfolder path under
+/// "Notes Inbox" (["Anatomy", "Practicals"]): those folders are found or made.
+/// With no path, a top-level folder whose name appears in the title wins
+/// ("Anatomy practical sheet 1" goes into "Anatomy"); otherwise "Inbox".
+Future<String> sortedFolderFor(LocalStore store, List<String> path, String title) async {
+  final folders = await store.loadFolders();
+  String? parent;
+  if (path.isNotEmpty) {
+    var made = false;
+    for (final name in path) {
+      final hit = folders.where((f) => f.parentId == parent && f.name.toLowerCase() == name.toLowerCase()).firstOrNull;
+      if (hit != null) {
+        parent = hit.id;
+        continue;
+      }
+      final f = Folder(name: name, parentId: parent, color: _subjectColor(name));
+      folders.add(f);
+      parent = f.id;
+      made = true;
+    }
+    if (made) await store.saveFolders(folders);
+    return parent!;
+  }
+  final words = title.toLowerCase();
+  Folder? best;
+  for (final f in folders.where((f) => f.parentId == null && f.name != 'Inbox')) {
+    final n = f.name.toLowerCase().trim();
+    if (n.length < 3) continue;
+    if (RegExp('(^|[^a-z0-9])${RegExp.escape(n)}([^a-z0-9]|\$)').hasMatch(words) &&
+        (best == null || n.length > best.name.length)) {
+      best = f;
+    }
+  }
+  if (best != null) return best.id;
+  final inbox = folders.where((f) => f.name == 'Inbox' && f.parentId == null).firstOrNull;
+  if (inbox != null) return inbox.id;
+  final made = Folder(name: 'Inbox', color: 0xFF0090FF);
+  await store.saveFolders([...folders, made]);
+  return made.id;
+}
+
+/// A steady colour per subject name, so new folders aren't all grey.
+int _subjectColor(String name) {
+  const colors = [0xFF5C6BC0, 0xFF26A69A, 0xFFEF5350, 0xFFFFA726, 0xFF8D6E63, 0xFFAB47BC, 0xFF42A5F5, 0xFF66BB6A];
+  return colors[name.toLowerCase().codeUnits.fold(0, (a, b) => a + b) % colors.length];
+}
+
 String? examCountdown(DateTime? exam, {DateTime? now}) {
   if (exam == null) return null;
   final t = now ?? DateTime.now();
@@ -99,6 +150,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     _reload();
     AutoSync.kick(store, delay: const Duration(seconds: 20));
     if (AutoSync.active) Future<void>.delayed(const Duration(seconds: 2), _checkInbox);
+    if (AutoSync.active) Future<void>.delayed(const Duration(seconds: 8), _indexAllHandwriting);
     _launches = LaunchActions.instance.stream.listen(_onLaunch);
     LaunchActions.instance.takePending().then((a) {
       if (a != null) _onLaunch(a);
@@ -109,6 +161,43 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) AutoSync.kick(store, delay: Duration.zero);
     if (state == AppLifecycleState.resumed && AutoSync.active) _checkInbox();
+  }
+
+  // ---- Handwriting search ------------------------------------------------------
+
+  bool _indexing = false;
+
+  /// Reads the handwriting in every notebook that changed since it was last
+  /// read (or was never read, like notes written before search existed), so
+  /// searching finds handwritten words everywhere. Runs quietly in the
+  /// background, one notebook at a time.
+  Future<void> _indexAllHandwriting() async {
+    if (_indexing || !mounted) return;
+    _indexing = true;
+    final rec = inkRecognizerFactory();
+    if (rec == null) {
+      _indexing = false;
+      return;
+    }
+    var any = false;
+    try {
+      for (final m in await store.listNotebooks()) {
+        if (!mounted) break;
+        if (m.deletedAt != null || m.locked) continue;
+        final nb = await store.loadNotebook(m.id);
+        if (nb == null || nb.pages.every((p) => p.strokes.isEmpty || p.inkKey == p.currentInkKey)) continue;
+        if (await indexHandwriting(nb, rec)) {
+          await store.save(nb, touch: false);
+          any = true;
+        }
+      }
+    } catch (_) {
+      // No reader model yet (offline): try again next time.
+    } finally {
+      await rec.dispose();
+      _indexing = false;
+    }
+    if (any && mounted) await _reload();
   }
 
   // ---- PDFs from Claude (the Notes Inbox folder in Drive) -------------------
@@ -133,11 +222,15 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
         last = await _inboxImport(inbox, p, open: false, quiet: true) ?? last;
       }
       if (!mounted || last == null) return;
-      final folder = await _inboxFolder();
+      final lastMeta = (await store.listNotebooks()).where((m) => m.id == last).firstOrNull;
+      final folder = lastMeta?.folderId ?? await _inboxFolder();
+      final folderName = (await store.loadFolders()).where((f) => f.id == folder).firstOrNull?.name ?? 'Inbox';
       if (!mounted) return;
       final n = fresh.length;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(n == 1 ? 'Added "${fresh.first.title}" from Claude to Inbox' : 'Added $n PDFs from Claude to Inbox'),
+        content: Text(n == 1
+            ? 'Added "${fresh.first.title}" from Claude to $folderName'
+            : 'Added $n PDFs from Claude, sorted into folders'),
         action: SnackBarAction(
             label: n == 1 ? 'Open' : 'Show',
             onPressed: () async {
@@ -165,7 +258,11 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       return pdf.notebookId;
     }
     final id = await _importPdfFrom(null, pdf.title,
-        folderId: await _inboxFolder(), open: false, quiet: quiet, fetch: () => inbox.download(pdf));
+        folderId: await sortedFolderFor(store, pdf.path, pdf.title),
+        open: false,
+        quiet: quiet,
+        fetch: () => inbox.download(pdf),
+        fetchAnswers: pdf.answers == null ? null : () => inbox.download(pdf, answers: true));
     if (id != null) await inbox.markImported(pdf, id);
     await inbox.clearCache();
     final nb = id != null && open ? await store.loadNotebook(id) : null;
@@ -200,7 +297,8 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     }
   }
 
-  /// PDFs sent to the tablet land in an "Inbox" folder.
+  /// PDFs sent to the tablet land in an "Inbox" folder (unless they say, or
+  /// their name shows, which subject they belong to).
   Future<String> _inboxFolder() async {
     final folders = await store.loadFolders();
     final existing = folders.where((f) => f.name == 'Inbox' && f.parentId == null).firstOrNull;
@@ -226,12 +324,24 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     await _openNotebook(nb, pageId: nb.pages.last.id);
   }
 
+  // Study streak and exams for the header strip and sidebar.
+  List<Exam> _exams = [];
+  StudyStats? _stats;
+
+  Future<void> _openStats() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => StatsScreen(store: store)));
+    await _reload();
+  }
+
   Future<void> _reload() async {
     final folders = await store.loadFolders();
     final list = await store.listNotebooks();
     await store.emptyOldTrash(list);
+    final exams = await Exam.upcoming(store);
     if (!mounted) return;
     setState(() {
+      _exams = exams;
+      _stats = StudyStats(list, folders);
       _folders = folders;
       _notebooks = list;
       if (_view case _InFolder(:final id) when !folders.any((f) => f.id == id)) _view = const _All();
@@ -394,7 +504,11 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   /// [open] opens it when done; [quiet] skips the progress dialog.
   /// Returns the notebook id, or null when it failed.
   Future<String?> _importPdfFrom(String? path, String title,
-      {String? folderId, bool open = true, bool quiet = false, Future<String> Function()? fetch}) async {
+      {String? folderId,
+      bool open = true,
+      bool quiet = false,
+      Future<String> Function()? fetch,
+      Future<String> Function()? fetchAnswers}) async {
     if (!mounted) return null;
     final nb = Notebook(
       title: title,
@@ -414,6 +528,16 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       progress.value = (0, 0);
       final pages = await Importer(store).renderPdf(nb.id, file, onProgress: (d, t) => progress.value = (d, t));
       if (pages.isEmpty) throw StateError('No pages found');
+      if (fetchAnswers != null) {
+        try {
+          final keys = await Importer(store).renderAnswers(nb.id, await fetchAnswers());
+          for (var i = 0; i < keys.length && i < pages.length; i++) {
+            pages[i].answers = keys[i];
+          }
+        } catch (_) {
+          // The worksheet still comes in without its answers.
+        }
+      }
       nb.pages = pages;
       nb.design.coverImage = pages.first.images.first.file;
       await store.save(nb);
@@ -444,6 +568,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     ));
     await _reload();
     AutoSync.kick(store);
+    if (AutoSync.active) _indexAllHandwriting();
   }
 
   Future<void> _openHit(NotebookMeta m, int page) async {
@@ -593,6 +718,8 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       onClaude: () => showClaudeSettings(context, store),
       onSync: () => showSyncSettings(context, store),
       onClaudePdfs: _showClaudePdfs,
+      onStats: _openStats,
+      streak: _stats?.streak ?? 0,
       onThemeMode: _setThemeMode,
       tags: {
         for (final n in (_notebooks ?? <NotebookMeta>[]).where((n) => n.deletedAt == null))
@@ -677,7 +804,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
         decoration: InputDecoration(
           isDense: true,
           prefixIcon: Icon(AppIcons.search, size: 20),
-          hintText: 'Search notebooks and notes',
+          hintText: 'Search notebooks, typed notes and handwriting',
           fillColor: context.pal.panel,
           contentPadding: const EdgeInsets.symmetric(vertical: 14),
           border: OutlineInputBorder(
@@ -726,6 +853,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
         const SizedBox(height: 20),
         if (!wide) ...[search, const SizedBox(height: 12)],
         actions,
+        if (_view is _All && _query.isEmpty) _studyStrip(),
         ValueListenableBuilder<int>(
           valueListenable: DriveInbox.waiting,
           builder: (context, n, _) => AnimatedSize(
@@ -734,6 +862,56 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
             child: n == 0 ? const SizedBox(width: double.infinity) : _inboxBanner(n),
           ),
         ),
+      ]),
+    );
+  }
+
+  /// Streak and the next exams, at the top of the library.
+  Widget _studyStrip() {
+    final s = _stats;
+    if (s == null) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+    final pal = context.pal;
+    Widget chip({required Widget icon, required String title, required String sub, Color? tint}) => Material(
+          color: (tint ?? scheme.primary).withValues(alpha: pal.isDark ? 0.18 : 0.09),
+          borderRadius: BorderRadius.circular(16),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: _openStats,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 16, 10),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                icon,
+                const SizedBox(width: 10),
+                Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  Text(title, style: TextStyle(fontWeight: FontWeight.w800, color: pal.text)),
+                  Text(sub, style: TextStyle(fontSize: 12, color: pal.muted)),
+                ]),
+              ]),
+            ),
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Wrap(spacing: 10, runSpacing: 10, children: [
+        chip(
+          icon: Icon(AppIcons.streak, color: s.streak > 0 ? const Color(0xFFFF8A3D) : pal.faint),
+          title: s.streak == 0 ? 'Start a streak' : '${s.streak}-day streak',
+          sub: s.todayMinutes > 0 ? '${formatMinutes(s.todayMinutes)} today' : 'Nothing yet today',
+          tint: const Color(0xFFFF8A3D),
+        ),
+        for (final e in _exams.take(3))
+          chip(
+            icon: Icon(AppIcons.exam, color: e.daysLeft() <= 3 ? pal.danger : scheme.primary),
+            title: '${e.subject} exam',
+            sub: e.countdown(),
+            tint: e.daysLeft() <= 3 ? pal.danger : null,
+          ),
+        if (_exams.isEmpty)
+          chip(
+              icon: Icon(AppIcons.exam, color: scheme.primary),
+              title: 'Add an exam',
+              sub: 'Countdown + Google Calendar'),
       ]),
     );
   }
@@ -964,7 +1142,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                     meta: books[i],
                     store: store,
                     folderName: searching || _view is! _InFolder ? _folder(books[i].folderId)?.name : null,
-                inTrash: books[i].deletedAt != null,
+                    inTrash: books[i].deletedAt != null,
                     onOpen: () => _openMeta(books[i]),
                     onAction: (a) => _notebookAction(books[i], a),
                   )),
@@ -999,7 +1177,9 @@ class _Sidebar extends StatelessWidget {
     required this.onClaude,
     required this.onSync,
     required this.onClaudePdfs,
+    required this.onStats,
     required this.onThemeMode,
+    this.streak = 0,
     this.tags = const [],
     this.trashCount = 0,
   });
@@ -1009,6 +1189,8 @@ class _Sidebar extends StatelessWidget {
   final VoidCallback onClaude;
   final VoidCallback onSync;
   final VoidCallback onClaudePdfs;
+  final VoidCallback onStats;
+  final int streak;
   final ValueChanged<ThemeMode> onThemeMode;
   final _View view;
   final List<Folder> folders;
@@ -1116,6 +1298,14 @@ class _Sidebar extends StatelessWidget {
       item(AppIcons.allNotebooks, 'All notebooks', const _All(), view is _All),
       item(AppIcons.favorites, 'Favorites', const _Favorites(), view is _Favorites),
       item(AppIcons.recent, 'Recent', const _Recent(), view is _Recent),
+      service(AppIcons.stats, 'Study stats & exams', onStats,
+          trailing: streak == 0
+              ? null
+              : Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(AppIcons.streak, size: 16, color: const Color(0xFFFF8A3D)),
+                  const SizedBox(width: 2),
+                  Text('$streak', style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFE8711C))),
+                ])),
       const SizedBox(height: 18),
       Padding(
         padding: const EdgeInsets.only(left: 14, right: 2, bottom: 4),
@@ -1171,7 +1361,8 @@ class _Sidebar extends StatelessWidget {
       service(AppIcons.cloudSync, 'Website & Drive sync', onSync),
       service(AppIcons.backup, 'Backup & restore', onBackup),
       service(AppIcons.download, 'Updates', appRepo.isEmpty ? null : openUpdates,
-          trailing: Text(appBuild == 0 ? 'dev' : 'v1.0.$appBuild', style: TextStyle(color: context.pal.faint, fontSize: 12))),
+          trailing:
+              Text(appBuild == 0 ? 'dev' : 'v1.0.$appBuild', style: TextStyle(color: context.pal.faint, fontSize: 12))),
       const SizedBox(height: 18),
       section('APPEARANCE'),
       ValueListenableBuilder<ThemeMode>(
@@ -1347,7 +1538,8 @@ class _NotebookTile extends StatelessWidget {
                         Icon(AppIcons.calendar, size: 13, color: const Color(0xFFD93A3A)),
                         const SizedBox(width: 4),
                         Text(exam,
-                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFF22262F))),
+                            style:
+                                const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFF22262F))),
                       ]),
                     ),
                   ),
@@ -1402,7 +1594,8 @@ class _NotebookTile extends StatelessWidget {
                   PopupMenuItem(
                       value: 'favorite', child: Text(meta.favorite ? 'Remove from favorites' : 'Add to favorites')),
                   const PopupMenuItem(value: 'tags', child: Text('Tags…')),
-                  PopupMenuItem(value: 'exam', child: Text(meta.examDate == null ? 'Set exam date…' : 'Change exam date…')),
+                  PopupMenuItem(
+                      value: 'exam', child: Text(meta.examDate == null ? 'Set exam date…' : 'Change exam date…')),
                   if (meta.examDate != null) const PopupMenuItem(value: 'noexam', child: Text('Remove exam date')),
                   PopupMenuItem(value: 'lock', child: Text(meta.locked ? 'Remove lock' : 'Lock with PIN…')),
                   const PopupMenuItem(value: 'move', child: Text('Move to folder…')),
@@ -1582,7 +1775,8 @@ class _TagDialogState extends State<_TagDialog> {
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.pop(context, _all.where(_on.contains).toList()), child: const Text('Save')),
+        FilledButton(
+            onPressed: () => Navigator.pop(context, _all.where(_on.contains).toList()), child: const Text('Save')),
       ],
     );
   }

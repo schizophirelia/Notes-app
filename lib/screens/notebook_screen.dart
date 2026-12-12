@@ -22,7 +22,6 @@ import '../study/flashcards.dart';
 import '../study/study_timer.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
-import '../widgets/color_picker.dart';
 import '../widgets/designs.dart';
 import '../widgets/tool_glyph.dart';
 import 'ai_sheets.dart';
@@ -32,6 +31,9 @@ import 'notebook_dialogs.dart';
 import 'page_sidebar.dart';
 import 'split_screen.dart';
 import 'study_screen.dart';
+import 'history_sheet.dart';
+import 'sync_sheet.dart' show AutoSync;
+import 'tool_panels.dart';
 
 /// Makes the audio service; tests swap in a fake.
 AudioService Function() audioServiceFactory = DeviceAudioService.new;
@@ -115,7 +117,8 @@ class _NotebookScreenState extends State<NotebookScreen> {
           final (text, cost) = await _ai.ask(mode);
           if (!mounted) return;
           ScaffoldMessenger.of(context).hideCurrentSnackBar();
-          await showAnswerSheet(context, title: mode.label, text: text, cost: cost, onAddToPage: () => _ai.addNote(text));
+          await showAnswerSheet(context,
+              title: mode.label, text: text, cost: cost, onAddToPage: () => _ai.addNote(text));
         });
       case 'math':
         _runAi('Typing up your maths…', () async {
@@ -137,12 +140,15 @@ class _NotebookScreenState extends State<NotebookScreen> {
           final (text, cost) = await _ai.summarize();
           if (!mounted) return;
           ScaffoldMessenger.of(context).hideCurrentSnackBar();
-          await showAnswerSheet(context, title: 'Summary', text: text, cost: cost, onAddToPage: () => _ai.addNote(text));
+          await showAnswerSheet(context,
+              title: 'Summary', text: text, cost: cost, onAddToPage: () => _ai.addNote(text));
         });
       case 'cards':
         _runAi('Making flashcards from this page…', () async {
           final (n, cost) = await _ai.makeFlashcards();
-          if (mounted) _toast('Added $n flashcards after this page (${formatCost(cost)}). Study them with the cards button.');
+          if (mounted) {
+            _toast('Added $n flashcards after this page (${formatCost(cost)}). Study them with the cards button.');
+          }
         });
       case 'quiz':
         _runAi('Writing a quiz on this page…', () async {
@@ -155,7 +161,9 @@ class _NotebookScreenState extends State<NotebookScreen> {
       case 'practice':
         _runAi('Writing practice questions…', () async {
           final (n, cost) = await _ai.practiceQuestions();
-          if (mounted) _toast('Added $n practice questions on a new page (${formatCost(cost)}). Tap the tape to check.');
+          if (mounted) {
+            _toast('Added $n practice questions on a new page (${formatCost(cost)}). Tap the tape to check.');
+          }
         });
       case 'space':
         _aiCommand('give me more space to write here');
@@ -188,6 +196,8 @@ class _NotebookScreenState extends State<NotebookScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) => c.goToPage(start));
     }
     c.onShapeSnapped = () => HapticFeedback.selectionClick();
+    _loadFocus();
+    _startActiveLog();
   }
 
   /// Reads handwriting for search a few seconds after you stop writing.
@@ -207,21 +217,9 @@ class _NotebookScreenState extends State<NotebookScreen> {
     }
   }
 
-  void _toast(String msg) =>
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(msg)));
-
-  /// Fingers only scroll by default. Shown once when a finger tries to
-  /// write on a device where the pen was never used.
-  void _fingerHint() => ScaffoldMessenger.of(context)
+  void _toast(String msg) => ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(
-      content: const Text('Only the pen writes. Fingers scroll and zoom.'),
-      action: SnackBarAction(label: 'Let fingers draw', onPressed: () {
-        if (c.stylusOnly) c.toggleStylusOnly();
-      }),
-    ));
+    ..showSnackBar(SnackBar(content: Text(msg)));
 
   /// A small "Undo"/"Redo" pill after a two- or three-finger tap.
   String? _flashText;
@@ -242,10 +240,76 @@ class _NotebookScreenState extends State<NotebookScreen> {
     _toast('Reading your handwriting…');
     try {
       final t = await c.convertSelectionToText(r.recognize);
-      if (mounted) _toast(t == null ? 'Couldn\'t read any handwriting there.' : 'Converted to text. Undo brings the ink back.');
+      if (mounted) {
+        _toast(t == null ? 'Couldn\'t read any handwriting there.' : 'Converted to text. Undo brings the ink back.');
+      }
     } catch (_) {
       if (mounted) _toast('Couldn\'t read it. The first time needs internet to download the reader.');
     }
+  }
+
+  /// Every line of handwriting on the page becomes typed text where it was.
+  Future<void> _pageToText() async {
+    final r = _reader;
+    if (r == null) return _toast('Reading handwriting needs the Android or iPad app.');
+    if (!c.page.strokes.any((s) => s.tool.isInk)) return _toast('There\'s no handwriting on this page.');
+    _toast('Reading the whole page…');
+    try {
+      final n = await c.convertPageToText(r.recognize);
+      if (mounted) {
+        _toast(n == 0
+            ? 'Couldn\'t read any handwriting on this page.'
+            : 'Turned $n line${n == 1 ? '' : 's'} into text. Undo brings the ink back.');
+      }
+    } catch (_) {
+      if (mounted) _toast('Couldn\'t read it. The first time needs internet to download the reader.');
+    }
+  }
+
+  // ---- Study time --------------------------------------------------------------
+  // Minutes you actually work in a notebook count towards your streak and
+  // stats even without the timer: each minute with writing in it is logged.
+  Timer? _activeTimer;
+  int _lastRev = -1;
+
+  void _startActiveLog() {
+    _lastRev = c.rev;
+    var minutes = 0;
+    _activeTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      // Backups: during long sessions, copy to Drive every 10 minutes.
+      if (++minutes % 10 == 0) c.flush().then((_) => AutoSync.kick(widget.store));
+      if (c.rev == _lastRev || _timer.running) return;
+      final k = dayKey(DateTime.now());
+      c.notebook.studyLog[k] = (c.notebook.studyLog[k] ?? 0) + 1;
+      c.changed();
+      _lastRev = c.rev;
+    });
+  }
+
+  // ---- Focus mode: only the pen bar and the page -----------------------------
+  bool _focus = false;
+
+  Future<void> _loadFocus() async {
+    final p = await widget.store.loadPrefs();
+    if (!mounted || p['focusMode'] != true || widget.compact) return;
+    setState(() => _focus = true);
+    _applySystemBars();
+  }
+
+  void _toggleFocus() {
+    setState(() => _focus = !_focus);
+    _applySystemBars();
+    widget.store.loadPrefs().then((p) {
+      p['focusMode'] = _focus;
+      return widget.store.savePrefs(p);
+    });
+  }
+
+  /// Focus also hides Android's status and navigation bars (swipe from the
+  /// edge to peek at them).
+  void _applySystemBars() {
+    if (kIsWeb) return;
+    SystemChrome.setEnabledSystemUIMode(_focus ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
   }
 
   Future<void> _snip() async {
@@ -342,6 +406,17 @@ class _NotebookScreenState extends State<NotebookScreen> {
         await _study();
       case 'design':
         await _editDesign();
+      case 'pageText':
+        await _pageToText();
+      case 'history':
+        await c.flush();
+        if (!mounted) return;
+        final copy = await showVersionHistory(context, widget.store, c.notebook);
+        if (copy != null && mounted) {
+          _toast('Restored "${copy.title}" next to this notebook. This one is unchanged.');
+        }
+      case 'focus':
+        _toggleFocus();
       case 'view:scroll':
         c.setViewMode(ViewMode.scroll);
       case 'view:twoUp':
@@ -349,8 +424,8 @@ class _NotebookScreenState extends State<NotebookScreen> {
       case 'view:book':
         c.setViewMode(ViewMode.book);
       case 'grid':
-        final i = await Navigator.of(context).push<int>(MaterialPageRoute(
-            builder: (_) => PageGridScreen(c: c, assetsDir: _assets)));
+        final i = await Navigator.of(context)
+            .push<int>(MaterialPageRoute(builder: (_) => PageGridScreen(c: c, assetsDir: _assets)));
         if (i != null) c.goToPage(i);
     }
   }
@@ -442,6 +517,8 @@ class _NotebookScreenState extends State<NotebookScreen> {
     _recognizer?.dispose();
     _timer.dispose();
     _flashTimer?.cancel();
+    _activeTimer?.cancel();
+    if (_focus && !kIsWeb) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     c.dispose();
     super.dispose();
   }
@@ -458,76 +535,79 @@ class _NotebookScreenState extends State<NotebookScreen> {
           onPopInvokedWithResult: (_, __) => c.flush(),
           child: Scaffold(
             backgroundColor: context.pal.desk,
-            appBar: AppBar(
-              backgroundColor: context.pal.desk,
-              automaticallyImplyLeading: widget.onClose == null,
-              leading: widget.onClose == null
-                  ? null
-                  : IconButton(tooltip: 'Close this side', onPressed: widget.onClose, icon: Icon(AppIcons.close)),
-              titleSpacing: 0,
-              title: Row(children: [
-                IconButton(
-                  tooltip: 'Pages',
-                  isSelected: _sidebar,
-                  onPressed: () => setState(() => _sidebar = !_sidebar),
-                  icon: Icon(AppIcons.sidebar),
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(c.notebook.title,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: context.pal.text)),
-                    Text(
-                      '${c.notebook.pages.length} page${c.notebook.pages.length == 1 ? '' : 's'} · ${c.page.title ?? c.page.paper.label}',
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: context.pal.muted),
-                    ),
-                  ]),
-                ),
-              ]),
-              actions: [
-                IconButton(tooltip: 'Undo', onPressed: c.canUndo ? c.undo : null, icon: Icon(AppIcons.undo)),
-                IconButton(tooltip: 'Redo', onPressed: c.canRedo ? c.redo : null, icon: Icon(AppIcons.redo)),
-                const SizedBox(width: 4),
-                _PenOnlyToggle(c: c, compact: compact),
-                const SizedBox(width: 4),
-                ListenableBuilder(
-                  listenable: _timer,
-                  builder: (context, _) => _timer.running || _timerOpen
-                      ? TextButton.icon(
-                          onPressed: () => setState(() => _timerOpen = !_timerOpen),
-                          icon: Icon(_timer.onBreak ? AppIcons.hourglass : AppIcons.timer, size: 20),
-                          label: Text(_timer.label,
-                              style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()])),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-                if (_recording || _audioOpen)
-                  IconButton(
-                    tooltip: _recording ? 'Recording…' : 'Audio',
-                    isSelected: true,
-                    onPressed: () => setState(() => _audioOpen = !_audioOpen),
-                    icon: Icon(_recording ? AppIcons.micOn : AppIcons.mic,
-                        color: _recording ? context.pal.danger : null),
+            appBar: _focus
+                ? null
+                : AppBar(
+                    backgroundColor: context.pal.desk,
+                    automaticallyImplyLeading: widget.onClose == null,
+                    leading: widget.onClose == null
+                        ? null
+                        : IconButton(tooltip: 'Close this side', onPressed: widget.onClose, icon: Icon(AppIcons.close)),
+                    titleSpacing: 0,
+                    title: Row(children: [
+                      IconButton(
+                        tooltip: 'Pages',
+                        isSelected: _sidebar,
+                        onPressed: () => setState(() => _sidebar = !_sidebar),
+                        icon: Icon(AppIcons.sidebar),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(c.notebook.title,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: context.pal.text)),
+                          Text(
+                            '${c.notebook.pages.length} page${c.notebook.pages.length == 1 ? '' : 's'} · ${c.page.title ?? c.page.paper.label}',
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: context.pal.muted),
+                          ),
+                        ]),
+                      ),
+                    ]),
+                    actions: [
+                      IconButton(tooltip: 'Undo', onPressed: c.canUndo ? c.undo : null, icon: Icon(AppIcons.undo)),
+                      IconButton(tooltip: 'Redo', onPressed: c.canRedo ? c.redo : null, icon: Icon(AppIcons.redo)),
+                      const SizedBox(width: 4),
+                      _PenOnlyToggle(c: c, compact: compact),
+                      const SizedBox(width: 4),
+                      ListenableBuilder(
+                        listenable: _timer,
+                        builder: (context, _) => _timer.running || _timerOpen
+                            ? TextButton.icon(
+                                onPressed: () => setState(() => _timerOpen = !_timerOpen),
+                                icon: Icon(_timer.onBreak ? AppIcons.hourglass : AppIcons.timer, size: 20),
+                                label: Text(_timer.label,
+                                    style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()])),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      if (_recording || _audioOpen)
+                        IconButton(
+                          tooltip: _recording ? 'Recording…' : 'Audio',
+                          isSelected: true,
+                          onPressed: () => setState(() => _audioOpen = !_audioOpen),
+                          icon: Icon(_recording ? AppIcons.micOn : AppIcons.mic,
+                              color: _recording ? context.pal.danger : null),
+                        ),
+                      if (deck.isNotEmpty && !compact)
+                        IconButton(
+                          tooltip: 'Study: $due due of ${deck.length}',
+                          onPressed: _study,
+                          icon: Badge(isLabelVisible: due > 0, label: Text('$due'), child: Icon(AppIcons.study)),
+                        ),
+                      IconButton(
+                          tooltip: 'Ask Claude',
+                          isSelected: _askOpen,
+                          onPressed: () => setState(() => _askOpen = !_askOpen),
+                          icon: Icon(AppIcons.claudeLine),
+                          selectedIcon: Icon(AppIcons.claude, color: const Color(NotebookAi.claudeInk))),
+                      _InsertMenu(onSelected: _insert),
+                      _PageMenu(
+                          c: c, onMore: _more, compact: compact, audioOpen: _audioOpen, due: due, cards: deck.length),
+                      const SizedBox(width: 6),
+                    ],
                   ),
-                if (deck.isNotEmpty && !compact)
-                  IconButton(
-                    tooltip: 'Study: $due due of ${deck.length}',
-                    onPressed: _study,
-                    icon: Badge(isLabelVisible: due > 0, label: Text('$due'), child: Icon(AppIcons.study)),
-                  ),
-                IconButton(
-                    tooltip: 'Ask Claude',
-                    isSelected: _askOpen,
-                    onPressed: () => setState(() => _askOpen = !_askOpen),
-                    icon: Icon(AppIcons.claudeLine),
-                    selectedIcon: Icon(AppIcons.claude, color: const Color(NotebookAi.claudeInk))),
-                _InsertMenu(onSelected: _insert),
-                _PageMenu(c: c, onMore: _more, compact: compact, audioOpen: _audioOpen, due: due, cards: deck.length),
-                const SizedBox(width: 6),
-              ],
-            ),
             body: Row(children: [
               AnimatedContainer(
                 duration: const Duration(milliseconds: 220),
@@ -540,8 +620,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
                     maxWidth: 200,
                     child: _sidebar
                         ? DecoratedBox(
-                            decoration:
-                                BoxDecoration(border: Border(right: BorderSide(color: context.pal.border))),
+                            decoration: BoxDecoration(border: Border(right: BorderSide(color: context.pal.border))),
                             child: PageSidebar(
                               c: c,
                               assetsDir: _assets,
@@ -559,26 +638,27 @@ class _NotebookScreenState extends State<NotebookScreen> {
                     child: DocumentCanvas(
                       c: c,
                       assetsDir: _assets,
-                      topInset: MediaQuery.sizeOf(context).width < 1000 ? 128 : 84,
-                      bottomInset: c.zoomBox != null ? 380 : 96,
+                      topInset: 76,
+                      bottomInset: c.zoomBox != null ? 380 : (_focus ? 24 : 96),
                       onVisiblePage: (i) => setState(() => _visiblePage = i),
                       onOpenLink: _openLink,
                       onAudioTap: (st) => _audioCtl?.playStroke(st),
-                      onFingerScroll: _fingerHint,
                       onTapGesture: _flash,
                     ),
                   ),
                   Positioned.fill(
                       child: _FloatingTools(
-                        c: c,
-                        store: widget.store,
-                        actions: SelectionActions(
-                          link: () => showLinkDialog(context, c),
-                          toText: _toText,
-                          snip: _snip,
-                          lookUp: _lookUp,
-                          ai: _aiSelection,
-                        ))),
+                          c: c,
+                          store: widget.store,
+                          focus: _focus,
+                          onFocus: widget.compact ? null : _toggleFocus,
+                          actions: SelectionActions(
+                            link: () => showLinkDialog(context, c),
+                            toText: _toText,
+                            snip: _snip,
+                            lookUp: _lookUp,
+                            ai: _aiSelection,
+                          ))),
                   if (_askOpen)
                     Positioned(
                       left: 16,
@@ -635,7 +715,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
                     ),
                   if (c.zoomBox != null)
                     Positioned(left: 0, right: 0, bottom: 0, child: _ZoomPanel(c: c, assetsDir: _assets))
-                  else
+                  else if (!_focus)
                     Positioned(
                         bottom: 14, left: 12, right: 12, child: Center(child: _PageBar(c: c, visible: _visiblePage))),
                 ]),
@@ -697,7 +777,9 @@ class _ZoomPanel extends StatelessWidget {
       decoration: BoxDecoration(
         color: context.pal.panel,
         border: Border(top: BorderSide(color: context.pal.border)),
-        boxShadow: [BoxShadow(color: context.pal.shadow.withValues(alpha: 0.12), blurRadius: 16, offset: const Offset(0, -4))],
+        boxShadow: [
+          BoxShadow(color: context.pal.shadow.withValues(alpha: 0.12), blurRadius: 16, offset: const Offset(0, -4))
+        ],
       ),
       child: SafeArea(
         top: false,
@@ -742,7 +824,8 @@ class _ZoomPanel extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
             child: Container(
               decoration: BoxDecoration(
-                  border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2), borderRadius: BorderRadius.circular(6)),
+                  border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2),
+                  borderRadius: BorderRadius.circular(6)),
               clipBehavior: Clip.antiAlias,
               child: ZoomWindow(c: c, assetsDir: assetsDir),
             ),
@@ -760,8 +843,10 @@ class _ToolButton extends StatelessWidget {
     required this.tip,
     required this.selected,
     required this.onTap,
+    this.onLongPress,
     this.small = false,
     this.badge,
+    this.hasPanel = false,
   });
   final GlyphKind kind;
   final Color? ink;
@@ -771,29 +856,40 @@ class _ToolButton extends StatelessWidget {
   final double? badge;
   final String tip;
   final bool selected;
+
+  /// A little caret under the selected tool: tap again for its settings.
+  final bool hasPanel;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Tooltip(
       message: tip,
+      triggerMode: TooltipTriggerMode.manual,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(14),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
           width: small ? 38 : 44,
-          height: 40,
+          height: 44,
           margin: const EdgeInsets.symmetric(horizontal: 1),
           decoration: BoxDecoration(
             color: selected ? scheme.primaryContainer : Colors.transparent,
             borderRadius: BorderRadius.circular(14),
           ),
           alignment: Alignment.center,
-          child: Stack(alignment: Alignment.center, children: [
-            ToolGlyph(kind,
-                ink: ink, size: small ? 22 : 26, line: selected ? scheme.onPrimaryContainer : context.pal.body),
+          child: Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [
+            AnimatedSlide(
+              duration: const Duration(milliseconds: 160),
+              offset: Offset(0, selected ? -0.08 : 0),
+              child: ToolGlyph(kind,
+                  ink: ink, size: small ? 22 : 26, line: selected ? scheme.onPrimaryContainer : context.pal.body),
+            ),
             if (badge != null)
               Positioned(
                 right: 3,
@@ -804,6 +900,11 @@ class _ToolButton extends StatelessWidget {
                   decoration:
                       BoxDecoration(color: ink, shape: BoxShape.circle, border: Border.all(color: Colors.white)),
                 ),
+              ),
+            if (selected && hasPanel)
+              Positioned(
+                bottom: -1,
+                child: Icon(AppIcons.caretDown, size: 10, color: scheme.onPrimaryContainer.withValues(alpha: 0.7)),
               ),
           ]),
         ),
@@ -822,329 +923,269 @@ class SelectionActions {
   final ValueChanged<String> ai;
 }
 
-PopupMenuItem<String> _menu(String v, IconData icon, String label) => PopupMenuItem(
-    value: v, child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]));
+PopupMenuItem<String> _menu(String v, IconData icon, String label) =>
+    PopupMenuItem(value: v, child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]));
 
 class _Toolbar extends StatelessWidget {
-  const _Toolbar({required this.c, this.onCollapse, this.onDrag, this.onDragEnd, this.actions});
+  const _Toolbar({
+    required this.c,
+    this.onCollapse,
+    this.onDrag,
+    this.onDragEnd,
+    this.actions,
+    this.focus = false,
+    this.onFocus,
+  });
   final NotebookController c;
   final VoidCallback? onCollapse;
   final GestureDragUpdateCallback? onDrag;
   final GestureDragEndCallback? onDragEnd;
   final SelectionActions? actions;
-  VoidCallback? get onLink => actions?.link;
 
-  static const _tapeColors = [0xFFFFC94D, 0xFF8FD3FF, 0xFFFF9EBB, 0xFFA8E6A1, 0xFFB39DDB, 0xFFFFAB91];
+  /// Focus mode hides the top and bottom bars; the toolbar then carries undo,
+  /// redo and the way back out.
+  final bool focus;
+  final VoidCallback? onFocus;
+  VoidCallback? get onLink => actions?.link;
 
   Future<void> _moveTo(BuildContext context) async {
     final i = await pickPage(context, c.notebook, title: 'Move selection to…', exclude: c.pageIndex);
     if (i != null) c.moveSelectionToPage(i);
   }
 
-  Future<void> _pick(BuildContext context, int current) async {
-    final v = await showColorPicker(context,
-        initial: current, title: c.tool == Tool.highlighter ? 'Highlighter colour' : 'Pen colour');
-    if (v != null) c.addCustomColor(v);
-  }
+  /// The settings pop-up for a tool, if it has one.
+  WidgetBuilder? _panelFor(Tool t) => switch (t) {
+        Tool.pen => (_) => PenPanel(c: c),
+        Tool.highlighter => (_) => HighlighterPanel(c: c),
+        Tool.eraser => (_) => EraserPanel(c: c),
+        Tool.tape => (_) => TapePanel(c: c),
+        _ => null,
+      };
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final hl = c.tool == Tool.highlighter;
-    final colors = hl ? [...kHighlighterPalette, ...c.customHighlighterColors] : [...kPalette, ...c.customColors];
-    final current = hl ? c.highlighterColor : c.penColor;
-    final widths = hl ? const [14.0, 22.0, 32.0] : const [2.0, 3.0, 5.0, 8.0];
-    final width = hl ? c.highlighterWidth : c.penWidth;
-    final inkTool = c.tool == Tool.pen || c.tool == Tool.highlighter || c.tool == Tool.text || c.tool == Tool.lasso;
     final hasSel = c.selection.isNotEmpty;
+    final quick = hl ? c.recentHighlighterColors : c.recentPenColors;
+    final current = hl ? c.highlighterColor : c.penColor;
+    final showQuick = c.tool == Tool.pen || hl || c.tool == Tool.text;
 
     Widget sep() => const _Sep();
     Widget action(IconData icon, String tip, VoidCallback? onTap) =>
         IconButton(tooltip: tip, onPressed: onTap, visualDensity: VisualDensity.compact, icon: Icon(icon, size: 20));
 
+    Widget tool(Tool t, GlyphKind kind, String tip, {Color? ink}) {
+      final panel = _panelFor(t);
+      return Builder(
+        builder: (ctx) => _ToolButton(
+          kind: kind,
+          ink: ink,
+          tip: tip,
+          selected: c.tool == t,
+          hasPanel: panel != null,
+          onTap: () {
+            if (c.tool == t && panel != null) {
+              showToolPanel(ctx, panel);
+            } else {
+              c.setTool(t);
+            }
+          },
+          onLongPress: panel == null
+              ? null
+              : () {
+                  c.setTool(t);
+                  showToolPanel(ctx, panel);
+                },
+        ),
+      );
+    }
+
     final items = <Widget>[
-          if (onDrag != null)
-            Tooltip(
-              message: 'Drag to move',
-              child: GestureDetector(
-                onPanUpdate: onDrag,
-                onPanEnd: onDragEnd,
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.grab,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-                    child: Icon(AppIcons.dragGrip, color: context.pal.faint),
-                  ),
-                ),
-              ),
-            ),
-          _ToolButton(
-              kind: GlyphKind.pen,
-              ink: Color(c.penColor),
-              tip: 'Pen',
-              selected: c.tool == Tool.pen,
-              onTap: () => c.setTool(Tool.pen)),
-          _ToolButton(
-              kind: GlyphKind.highlighter,
-              ink: Color(c.highlighterColor),
-              tip: 'Highlighter',
-              selected: hl,
-              onTap: () => c.setTool(Tool.highlighter)),
-          _ToolButton(
-              kind: GlyphKind.eraser,
-              tip: 'Eraser',
-              selected: c.tool == Tool.eraser,
-              onTap: () => c.setTool(Tool.eraser)),
-          _ToolButton(
-              kind: GlyphKind.lasso,
-              tip: 'Lasso select',
-              selected: c.tool == Tool.lasso,
-              onTap: () => c.setTool(Tool.lasso)),
-          _ToolButton(
-              kind: GlyphKind.text, tip: 'Type text', selected: c.tool == Tool.text, onTap: () => c.setTool(Tool.text)),
-          _ToolButton(
-              kind: GlyphKind.tape,
-              ink: Color(c.tapeColor),
-              tip: 'Revision tape',
-              selected: c.tool == Tool.tape,
-              onTap: () => c.setTool(Tool.tape)),
-          _ToolButton(
-              kind: GlyphKind.laser,
-              tip: 'Laser pointer',
-              selected: c.tool == Tool.laser,
-              onTap: () => c.setTool(Tool.laser)),
-          if (c.presets.isNotEmpty) ...[
-            sep(),
-            for (final p in c.presets)
-              GestureDetector(
-                onLongPress: () => c.removePreset(p),
-                child: _ToolButton(
-                  kind: p.highlighter ? GlyphKind.highlighter : GlyphKind.pen,
-                  ink: Color(p.color),
-                  tip: 'Saved pen (hold to remove)',
-                  selected: c.currentPen == p && (c.tool == Tool.pen || c.tool == Tool.highlighter),
-                  onTap: () => c.usePreset(p),
-                  small: true,
-                  badge: p.width,
-                ),
-              ),
-          ],
-          if (hasSel) ...[
-            sep(),
-            Text('${c.selection.length} selected', style: const TextStyle(fontWeight: FontWeight.w600)),
-            const SizedBox(width: 4),
-            action(AppIcons.copy, 'Copy', c.copySelection),
-            action(AppIcons.cut, 'Cut', c.cutSelection),
-            action(AppIcons.duplicate, 'Duplicate', c.duplicateSelection),
-            action(AppIcons.delete, 'Delete selection', c.deleteSelection),
-            PopupMenuButton<String>(
-              tooltip: 'More for selection',
-              icon: Icon(AppIcons.more, size: 20),
-              onSelected: (v) => switch (v) {
-                'move' => _moveTo(context),
-                'link' => onLink?.call(),
-                'text' => actions?.toText(),
-                'snip' => actions?.snip(),
-                'look' => actions?.lookUp(),
-                final String a when a.startsWith('ai:') => actions?.ai(a.substring(3)),
-                _ => null,
-              },
-              itemBuilder: (_) => [
-                _menu('ai:explain', AppIcons.explain, 'Claude: explain this'),
-                _menu('ai:check', AppIcons.checkWork, 'Claude: check my work'),
-                _menu('ai:solve', AppIcons.solve, 'Claude: solve with steps'),
-                _menu('ai:math', AppIcons.solve, 'Claude: handwriting to typed maths'),
-                _menu('ai:neat', AppIcons.neaten, 'Claude: neaten my handwriting'),
-                const PopupMenuDivider(),
-                _menu('text', AppIcons.toText, 'Convert handwriting to text'),
-                _menu('look', AppIcons.translate, 'Translate or look up'),
-                _menu('snip', AppIcons.snip, 'Snip as picture'),
-                _menu('move', AppIcons.moveTo, 'Move to page…'),
-                if (onLink != null) _menu('link', AppIcons.link, 'Link to a page…'),
-              ],
-            ),
-            action(AppIcons.close, 'Clear selection', c.clearSelection),
-          ],
-          const _RowBreak(),
-          if (c.tool == Tool.tape) ...[
-            sep(),
-            for (final col in _tapeColors)
-              GestureDetector(
-                onTap: () => c.setTapeColor(col),
-                child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  width: 30,
-                  height: 30,
-                  padding: const EdgeInsets.all(3),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(color: col == c.tapeColor ? scheme.primary : Colors.transparent, width: 2),
-                  ),
-                  child: DecoratedBox(decoration: BoxDecoration(color: Color(col), shape: BoxShape.circle)),
-                ),
-              ),
-            sep(),
-            PopupMenuButton<String>(
-              tooltip: 'Tape type',
-              initialValue: c.tapePattern ?? 'revision',
-              onSelected: (v) => c.setTapePattern(v == 'revision' ? null : v),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'revision', child: Text('Revision tape (hides answers)')),
-                PopupMenuDivider(),
-                PopupMenuItem(value: 'stripes', child: Text('Washi: stripes')),
-                PopupMenuItem(value: 'dots', child: Text('Washi: dots')),
-                PopupMenuItem(value: 'grid', child: Text('Washi: grid')),
-                PopupMenuItem(value: 'hearts', child: Text('Washi: hearts')),
-                PopupMenuItem(value: 'plain', child: Text('Washi: plain')),
-              ],
+      if (onDrag != null)
+        Tooltip(
+          message: 'Drag to move',
+          child: GestureDetector(
+            onPanUpdate: onDrag,
+            onPanEnd: onDragEnd,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.grab,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Text(c.tapePattern == null ? 'Revision' : 'Washi: ${c.tapePattern}',
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                child: Icon(AppIcons.dragGrip, color: context.pal.faint),
               ),
             ),
-            if (c.tapePattern == null)
-            TextButton.icon(
-                onPressed: () => c.setAllTapes(true),
-                icon: Icon(AppIcons.reveal, size: 18),
-                label: const Text('Show all')),
-            if (c.tapePattern == null)
-            TextButton.icon(
-                onPressed: () => c.setAllTapes(false),
-                icon: Icon(AppIcons.hide, size: 18),
-                label: const Text('Hide all')),
-          ],
-          if (inkTool && !(c.tool == Tool.lasso && !hasSel)) ...[
-            sep(),
-            for (final col in colors)
-              GestureDetector(
-                onTap: () => c.setColor(col),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  width: 30,
-                  height: 30,
-                  padding: const EdgeInsets.all(3),
+          ),
+        ),
+      tool(Tool.pen, GlyphKind.pen, 'Pen', ink: Color(c.penColor)),
+      tool(Tool.highlighter, GlyphKind.highlighter, 'Highlighter', ink: Color(c.highlighterColor)),
+      tool(Tool.eraser, GlyphKind.eraser, 'Eraser'),
+      tool(Tool.lasso, GlyphKind.lasso, 'Lasso select'),
+      tool(Tool.text, GlyphKind.text, 'Type text'),
+      tool(Tool.tape, GlyphKind.tape, 'Revision tape', ink: Color(c.tapeColor)),
+      tool(Tool.laser, GlyphKind.laser, 'Laser pointer'),
+      if (c.presets.isNotEmpty) ...[
+        sep(),
+        for (final p in c.presets)
+          _ToolButton(
+            kind: p.highlighter ? GlyphKind.highlighter : GlyphKind.pen,
+            ink: Color(p.color),
+            tip: 'Saved pen (hold to remove)',
+            selected: c.currentPen == p && (c.tool == Tool.pen || c.tool == Tool.highlighter),
+            onTap: () => c.usePreset(p),
+            onLongPress: () => c.removePreset(p),
+            small: true,
+            badge: p.width,
+          ),
+      ],
+      if (showQuick && !hasSel) ...[
+        sep(),
+        for (final col in quick)
+          Tooltip(
+            message: 'Quick colour',
+            triggerMode: TooltipTriggerMode.manual,
+            child: GestureDetector(
+              onTap: () => c.setColor(col),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                margin: const EdgeInsets.symmetric(horizontal: 3),
+                width: 32,
+                height: 32,
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                      color: col == current ? Theme.of(context).colorScheme.primary : Colors.transparent, width: 2.5),
+                ),
+                child: DecoratedBox(
                   decoration: BoxDecoration(
+                    color: Color(col | 0xFF000000).withValues(alpha: hl ? 0.6 : 1),
                     shape: BoxShape.circle,
-                    border: Border.all(color: col == current ? scheme.primary : Colors.transparent, width: 2),
-                  ),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Color(col | 0xFF000000).withValues(alpha: hl ? 0.55 : 1),
-                      shape: BoxShape.circle,
-                    ),
+                    border: Border.all(color: context.pal.border),
                   ),
                 ),
               ),
-            Tooltip(
-              message: 'More colours',
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: () => _pick(context, current),
-                child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  width: 26,
-                  height: 26,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: SweepGradient(colors: [
-                      Color(0xFFFF3B30),
-                      Color(0xFFFFCC00),
-                      Color(0xFF34C759),
-                      Color(0xFF00C7FF),
-                      Color(0xFF5856D6),
-                      Color(0xFFFF2D92),
-                      Color(0xFFFF3B30),
-                    ]),
-                  ),
-                  child: Center(child: Icon(AppIcons.add, size: 14, color: Colors.white)),
-                ),
-              ),
             ),
+          ),
+        if (c.tool != Tool.text)
+          Builder(
+            builder: (ctx) => action(
+                AppIcons.colour,
+                hl ? 'More highlighter colours and sizes' : 'More colours and sizes',
+                () => showToolPanel(ctx, _panelFor(c.tool)!)),
+          ),
+      ],
+      if (c.tool == Tool.lasso && !hasSel && c.clipboard != null) ...[
+        sep(),
+        TextButton.icon(onPressed: c.paste, icon: Icon(AppIcons.paste, size: 18), label: const Text('Paste')),
+      ],
+      if (c.canFormatText) ...[
+        sep(),
+        action(AppIcons.minus, 'Smaller text', () => c.formatText(sizeBy: -2)),
+        Text('${(c.editingText ?? c.page.texts.firstWhere((t) => c.selection.contains(t.id))).fontSize.round()}',
+            style: const TextStyle(fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()])),
+        action(AppIcons.add, 'Bigger text', () => c.formatText(sizeBy: 2)),
+        IconButton(
+            tooltip: 'Bold',
+            isSelected: (c.editingText?.bold ?? false),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => c.formatText(toggleBold: true),
+            icon: Icon(AppIcons.bold, size: 20)),
+        IconButton(
+            tooltip: 'Bullet points',
+            isSelected: (c.editingText?.bullets ?? false),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => c.formatText(toggleBullets: true),
+            icon: Icon(AppIcons.bullets, size: 20)),
+        action(AppIcons.rotate, 'Rotate 15°', () => c.formatText(rotateBy: 15)),
+      ],
+      sep(),
+      if (c.hasAnswers)
+        IconButton(
+          tooltip: c.showAnswers ? 'Hide the answers' : 'Show the answers',
+          isSelected: c.showAnswers,
+          visualDensity: VisualDensity.compact,
+          onPressed: c.toggleAnswers,
+          icon: Icon(c.showAnswers ? AppIcons.answerKey : AppIcons.apiKey, size: 20),
+        ),
+      if (focus) ...[
+        action(AppIcons.undo, 'Undo', c.canUndo ? c.undo : null),
+        action(AppIcons.redo, 'Redo', c.canRedo ? c.redo : null),
+      ],
+      if (onFocus != null)
+        IconButton(
+          tooltip: focus ? 'Show the top and bottom bars' : 'Focus: hide the top and bottom bars',
+          isSelected: focus,
+          visualDensity: VisualDensity.compact,
+          onPressed: onFocus,
+          icon: Icon(focus ? AppIcons.unfocus : AppIcons.focus, size: 20),
+        ),
+      if (onCollapse != null)
+        IconButton(
+          tooltip: 'Collapse toolbar',
+          visualDensity: VisualDensity.compact,
+          onPressed: onCollapse,
+          icon: Icon(AppIcons.collapse, size: 20),
+        ),
+      if (hasSel) ...[
+        const _RowBreak(),
+        sep(),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Text('${c.selection.length} selected', style: const TextStyle(fontWeight: FontWeight.w700)),
+        ),
+        action(AppIcons.copy, 'Copy', c.copySelection),
+        action(AppIcons.cut, 'Cut', c.cutSelection),
+        action(AppIcons.duplicate, 'Duplicate', c.duplicateSelection),
+        action(AppIcons.delete, 'Delete selection', c.deleteSelection),
+        if (actions != null)
+          TextButton.icon(
+            onPressed: actions!.toText,
+            icon: Icon(AppIcons.typed, size: 18),
+            label: const Text('To text'),
+          ),
+        Builder(
+          builder: (ctx) => action(
+              AppIcons.colour, 'Colour, pen type and thickness', () => showToolPanel(ctx, (_) => SelectionPanel(c: c))),
+        ),
+        PopupMenuButton<String>(
+          tooltip: 'More for selection',
+          icon: Icon(AppIcons.more, size: 20),
+          onSelected: (v) => switch (v) {
+            'move' => _moveTo(context),
+            'link' => onLink?.call(),
+            'snip' => actions?.snip(),
+            'look' => actions?.lookUp(),
+            final String a when a.startsWith('ai:') => actions?.ai(a.substring(3)),
+            _ => null,
+          },
+          itemBuilder: (_) => [
+            _menu('ai:explain', AppIcons.explain, 'Claude: explain this'),
+            _menu('ai:check', AppIcons.checkWork, 'Claude: check my work'),
+            _menu('ai:solve', AppIcons.solve, 'Claude: solve with steps'),
+            _menu('ai:math', AppIcons.solve, 'Claude: handwriting to typed maths'),
+            _menu('ai:neat', AppIcons.neaten, 'Claude: rewrite in neat script'),
+            const PopupMenuDivider(),
+            _menu('look', AppIcons.translate, 'Translate or look up'),
+            _menu('snip', AppIcons.snip, 'Snip as picture'),
+            _menu('move', AppIcons.moveTo, 'Move to page…'),
+            if (onLink != null) _menu('link', AppIcons.link, 'Link to a page…'),
           ],
-          if ((c.tool == Tool.pen || hl) && !hasSel) ...[
-            sep(),
-            for (final w in widths)
-              InkWell(
-                onTap: () => c.setWidth(w),
-                customBorder: const CircleBorder(),
-                child: Container(
-                  width: 34,
-                  height: 34,
-                  alignment: Alignment.center,
-                  decoration: w == width ? BoxDecoration(color: scheme.primaryContainer, shape: BoxShape.circle) : null,
-                  child: Container(
-                    width: (hl ? w / 2.4 : w * 1.5).clamp(3, 16).toDouble(),
-                    height: (hl ? w / 2.4 : w * 1.5).clamp(3, 16).toDouble(),
-                    decoration: BoxDecoration(
-                      color: w == width ? scheme.onPrimaryContainer : context.pal.body,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-          if ((c.tool == Tool.pen || hl) && !hasSel) _PenSettings(c: c),
-          if (hasSel && c.tool == Tool.lasso) ...[
-            sep(),
-            MenuAnchor(
-              style: _menuStyle,
-              menuChildren: [
-                for (final (st, icon, tip) in _penStyles)
-                  _item('Make selection: $tip', icon, () => c.setPenStyle(st)),
-              ],
-              builder: (context, ctl, _) => IconButton(
-                tooltip: 'Pen type for selection',
-                visualDensity: VisualDensity.compact,
-                onPressed: () => ctl.isOpen ? ctl.close() : ctl.open(),
-                icon: Icon(AppIcons.fountain, size: 20),
-              ),
-            ),
-            action(AppIcons.minus, 'Thinner', () => c.scaleSelectionWidth(0.75)),
-            action(AppIcons.add, 'Thicker', () => c.scaleSelectionWidth(1.33)),
-          ],
-          if (c.tool == Tool.lasso && !hasSel && c.clipboard != null) ...[
-            sep(),
-            TextButton.icon(onPressed: c.paste, icon: Icon(AppIcons.paste, size: 18), label: const Text('Paste')),
-          ],
-          if (c.canFormatText) ...[
-            sep(),
-            action(AppIcons.minus, 'Smaller text', () => c.formatText(sizeBy: -2)),
-            Text('${(c.editingText ?? c.page.texts.firstWhere((t) => c.selection.contains(t.id))).fontSize.round()}',
-                style: const TextStyle(fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()])),
-            action(AppIcons.add, 'Bigger text', () => c.formatText(sizeBy: 2)),
-            IconButton(
-                tooltip: 'Bold',
-                isSelected: (c.editingText?.bold ?? false),
-                visualDensity: VisualDensity.compact,
-                onPressed: () => c.formatText(toggleBold: true),
-                icon: Icon(AppIcons.bold, size: 20)),
-            IconButton(
-                tooltip: 'Bullet points',
-                isSelected: (c.editingText?.bullets ?? false),
-                visualDensity: VisualDensity.compact,
-                onPressed: () => c.formatText(toggleBullets: true),
-                icon: Icon(AppIcons.bullets, size: 20)),
-            action(AppIcons.rotate, 'Rotate 15°', () => c.formatText(rotateBy: 15)),
-          ],
-          if (onCollapse != null) ...[
-            sep(),
-            IconButton(
-              tooltip: 'Collapse toolbar',
-              onPressed: onCollapse,
-              icon: Icon(AppIcons.collapse, size: 20),
-            ),
-          ],
+        ),
+        action(AppIcons.close, 'Clear selection', c.clearSelection),
+      ],
     ];
     return LayoutBuilder(builder: (context, box) {
       Widget row(List<Widget> ws) => SingleChildScrollView(
           scrollDirection: Axis.horizontal, child: Row(mainAxisSize: MainAxisSize.min, children: ws));
       final cut = items.indexWhere((w) => w is _RowBreak);
-      // Portrait tablets (a Lenovo Tab is 800 wide standing up): two rows, so
-      // nothing hides off the edge. Wide screens: one row.
-      if (box.maxWidth >= 900 || cut < 0) {
-        return FloatingBar(child: row([for (final w in items) if (w is! _RowBreak) w]));
+      // Narrow screens put the selection actions on a second row so nothing
+      // hides off the edge. Wide screens: one row.
+      if (box.maxWidth >= 1100 || cut < 0) {
+        return FloatingBar(
+            child: row([
+          for (final w in items)
+            if (w is! _RowBreak) w
+        ]));
       }
       var second = items.sublist(cut + 1);
       if (second.isNotEmpty && second.first is _Sep) second = second.sublist(1);
@@ -1155,55 +1196,6 @@ class _Toolbar extends StatelessWidget {
         ]),
       );
     });
-  }
-}
-
-const _penStyles = [
-  (StrokeTool.pen, AppIcons.ballpoint, 'Ballpoint pen'),
-  (StrokeTool.fountain, AppIcons.fountain, 'Fountain pen'),
-  (StrokeTool.pencil, AppIcons.pencil, 'Pencil'),
-];
-
-/// One button for everything about the pen that isn't colour or width:
-/// pen type, smoothing, shape snapping, the ruler and saving the pen.
-class _PenSettings extends StatelessWidget {
-  const _PenSettings({required this.c});
-  final NotebookController c;
-
-  @override
-  Widget build(BuildContext context) {
-    final hl = c.tool == Tool.highlighter;
-    final current = _penStyles.firstWhere((p) => p.$1 == c.penStyle, orElse: () => _penStyles.first);
-    final saved = c.presets.contains(c.currentPen);
-    return MenuAnchor(
-      style: _menuStyle,
-      menuChildren: [
-        if (!hl) ...[
-          for (final (st, icon, tip) in _penStyles)
-            _item(tip, icon, () => c.setPenStyle(st), checked: c.penStyle == st),
-          const Divider(height: 12),
-          for (final (i, label) in const [(0, 'Smoothing: off'), (1, 'Smoothing: light'), (2, 'Smoothing: strong')])
-            _item(label, AppIcons.smoothing, () {
-              while (c.smoothing != i) {
-                c.cycleSmoothing();
-              }
-            }, checked: c.smoothing == i),
-          const Divider(height: 12),
-          _item('Snap shapes (hold the pen)', AppIcons.shapes, c.toggleShapeSnap, checked: c.shapeSnap),
-        ],
-        _item('Ruler', AppIcons.ruler, c.toggleRuler, checked: c.rulerOn),
-        const Divider(height: 12),
-        _item(saved ? 'Saved to your pens' : 'Save this pen', saved ? AppIcons.bookmarked : AppIcons.bookmark,
-            saved ? null : c.savePreset),
-      ],
-      builder: (context, ctl, _) => IconButton(
-        tooltip: 'Pen settings',
-        visualDensity: VisualDensity.compact,
-        isSelected: ctl.isOpen,
-        onPressed: () => ctl.isOpen ? ctl.close() : ctl.open(),
-        icon: Icon(hl ? AppIcons.penSettings : current.$2, size: 20),
-      ),
-    );
   }
 }
 
@@ -1224,10 +1216,12 @@ class _RowBreak extends StatelessWidget {
 /// collapsed into a small ball holding just the pen and eraser; both the
 /// state and the position are remembered.
 class _FloatingTools extends StatefulWidget {
-  const _FloatingTools({required this.c, required this.store, this.actions});
+  const _FloatingTools({required this.c, required this.store, this.actions, this.focus = false, this.onFocus});
   final NotebookController c;
   final LocalStore store;
   final SelectionActions? actions;
+  final bool focus;
+  final VoidCallback? onFocus;
 
   @override
   State<_FloatingTools> createState() => _FloatingToolsState();
@@ -1304,6 +1298,8 @@ class _FloatingToolsState extends State<_FloatingTools> {
         child = _ToolBall(
           key: _ballKey,
           c: c,
+          focus: widget.focus,
+          onFocus: widget.onFocus,
           onExpand: _toggle,
           onDrag: _dragBall,
           onDragEnd: (_) => _save(),
@@ -1314,8 +1310,15 @@ class _FloatingToolsState extends State<_FloatingTools> {
         child = ConstrainedBox(
           key: _barKey,
           constraints: BoxConstraints(maxWidth: math.max(200, _area.width - 16)),
-          child:
-              _Toolbar(c: c, onCollapse: _toggle, onDrag: _dragBar, onDragEnd: (_) => _save(), actions: widget.actions),
+          child: _Toolbar(
+            c: c,
+            onCollapse: _toggle,
+            onDrag: _dragBar,
+            onDragEnd: (_) => _save(),
+            actions: widget.actions,
+            focus: widget.focus,
+            onFocus: widget.onFocus,
+          ),
         );
       }
       // Positions use last frame's measured size; re-run once the real size is known.
@@ -1342,8 +1345,18 @@ class _FloatingToolsState extends State<_FloatingTools> {
 
 /// Collapsed toolbar: a small floating capsule with pen and eraser.
 class _ToolBall extends StatelessWidget {
-  const _ToolBall({super.key, required this.c, required this.onExpand, required this.onDrag, required this.onDragEnd});
+  const _ToolBall({
+    super.key,
+    required this.c,
+    required this.onExpand,
+    required this.onDrag,
+    required this.onDragEnd,
+    this.focus = false,
+    this.onFocus,
+  });
   final NotebookController c;
+  final bool focus;
+  final VoidCallback? onFocus;
   final VoidCallback onExpand;
   final GestureDragUpdateCallback onDrag;
   final GestureDragEndCallback onDragEnd;
@@ -1351,21 +1364,30 @@ class _ToolBall extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    Widget btn(Tool t, GlyphKind kind, String tip, {Color? ink}) {
+    Widget btn(Tool t, GlyphKind kind, String tip, {Color? ink, WidgetBuilder? panel}) {
       final sel = c.tool == t;
       return Tooltip(
         message: tip,
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: () => c.setTool(t),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            width: 46,
-            height: 46,
-            decoration:
-                BoxDecoration(color: sel ? scheme.primaryContainer : Colors.transparent, shape: BoxShape.circle),
-            alignment: Alignment.center,
-            child: ToolGlyph(kind, ink: ink, size: 27, line: sel ? scheme.onPrimaryContainer : context.pal.body),
+        triggerMode: TooltipTriggerMode.manual,
+        child: Builder(
+          builder: (ctx) => InkWell(
+            customBorder: const CircleBorder(),
+            onTap: () => sel && panel != null ? showToolPanel(ctx, panel) : c.setTool(t),
+            onLongPress: panel == null
+                ? null
+                : () {
+                    c.setTool(t);
+                    showToolPanel(ctx, panel);
+                  },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              width: 46,
+              height: 46,
+              decoration:
+                  BoxDecoration(color: sel ? scheme.primaryContainer : Colors.transparent, shape: BoxShape.circle),
+              alignment: Alignment.center,
+              child: ToolGlyph(kind, ink: ink, size: 27, line: sel ? scheme.onPrimaryContainer : context.pal.body),
+            ),
           ),
         ),
       );
@@ -1387,9 +1409,35 @@ class _ToolBall extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(5),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            btn(Tool.pen, GlyphKind.pen, 'Pen', ink: Color(c.penColor)),
+            btn(Tool.pen, GlyphKind.pen, 'Pen', ink: Color(c.penColor), panel: (_) => PenPanel(c: c)),
             const SizedBox(height: 4),
-            btn(Tool.eraser, GlyphKind.eraser, 'Eraser'),
+            btn(Tool.highlighter, GlyphKind.highlighter, 'Highlighter',
+                ink: Color(c.highlighterColor), panel: (_) => HighlighterPanel(c: c)),
+            const SizedBox(height: 4),
+            btn(Tool.eraser, GlyphKind.eraser, 'Eraser', panel: (_) => EraserPanel(c: c)),
+            if (focus) ...[
+              const SizedBox(height: 4),
+              Tooltip(
+                message: 'Undo',
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: c.canUndo ? c.undo : null,
+                  child: SizedBox(
+                      width: 46,
+                      height: 40,
+                      child: Icon(AppIcons.undo, size: 20, color: c.canUndo ? context.pal.body : context.pal.faint)),
+                ),
+              ),
+              Tooltip(
+                message: 'Show the top and bottom bars',
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onFocus,
+                  child:
+                      SizedBox(width: 46, height: 40, child: Icon(AppIcons.unfocus, size: 20, color: context.pal.body)),
+                ),
+              ),
+            ],
             const SizedBox(height: 2),
             Tooltip(
               message: 'Expand toolbar',
@@ -1446,8 +1494,7 @@ class _PageBar extends StatelessWidget {
               onChanged: (x) => c.goToPage(x.round()),
             ),
           ),
-        Container(
-            width: 1, height: 26, margin: const EdgeInsets.symmetric(horizontal: 6), color: context.pal.border),
+        Container(width: 1, height: 26, margin: const EdgeInsets.symmetric(horizontal: 6), color: context.pal.border),
         TextButton.icon(
             onPressed: () => c.extendPage(), icon: Icon(AppIcons.moreSpace), label: const Text('More space')),
         FilledButton.tonalIcon(
@@ -1490,7 +1537,8 @@ class _InsertMenu extends StatelessWidget {
             child: ListTile(leading: Icon(AppIcons.template), title: const Text('Page from my templates…'))),
         PopupMenuItem(
             value: 'space',
-            child: ListTile(leading: Icon(AppIcons.minus), title: const Text('Room to write here (pushes the rest down)'))),
+            child: ListTile(
+                leading: Icon(AppIcons.minus), title: const Text('Room to write here (pushes the rest down)'))),
         const PopupMenuDivider(),
         PopupMenuItem(
             value: 'sticker',
@@ -1505,7 +1553,12 @@ class _InsertMenu extends StatelessWidget {
 
 class _PageMenu extends StatelessWidget {
   const _PageMenu(
-      {required this.c, required this.onMore, this.compact = false, this.audioOpen = false, this.due = 0, this.cards = 0});
+      {required this.c,
+      required this.onMore,
+      this.compact = false,
+      this.audioOpen = false,
+      this.due = 0,
+      this.cards = 0});
   final NotebookController c;
   final ValueChanged<String> onMore;
   final bool compact, audioOpen;
@@ -1564,7 +1617,10 @@ class _PageMenu extends StatelessWidget {
             trailing: due > 0 ? Badge(label: Text('$due due')) : (cards > 0 ? Text('$cards') : null)),
         _item('Study timer', AppIcons.timer, () => onMore('timer')),
         _item(audioOpen ? 'Hide audio' : 'Record audio', AppIcons.mic, () => onMore('audio')),
+        _item('Turn this page\'s handwriting into text', AppIcons.typed, () => onMore('pageText')),
+        if (!compact) _item('Focus: hide the top and bottom bars', AppIcons.focus, () => onMore('focus')),
         _item('Export or share PDF…', AppIcons.share, () => onMore('export')),
+        _item('Version history…', AppIcons.history, () => onMore('history')),
         _item('Cover and paper…', AppIcons.design, () => onMore('design')),
         if (!compact) _item('Open another notebook side by side…', AppIcons.split, () => onMore('split')),
         const Divider(height: 12),
@@ -1613,9 +1669,7 @@ class _PageMenu extends StatelessWidget {
                       width: 18,
                       height: 18,
                       decoration: BoxDecoration(
-                          color: Color(col),
-                          shape: BoxShape.circle,
-                          border: Border.all(color: context.pal.border)),
+                          color: Color(col), shape: BoxShape.circle, border: Border.all(color: context.pal.border)),
                     ),
                     trailingIcon: c.page.paperColor == col ? Icon(AppIcons.check, size: 18) : null,
                     onPressed: () => c.setPaperColor(col),
@@ -1703,7 +1757,8 @@ class _TimerCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 16),
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Today ${StudyTimer.hours(t.todayMinutes)}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text('Today ${StudyTimer.hours(t.todayMinutes)}',
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
                   const SizedBox(height: 2),
                   Text('In total ${StudyTimer.hours(t.totalMinutes)}', style: TextStyle(color: context.pal.muted)),
                   const SizedBox(height: 2),
@@ -1724,10 +1779,13 @@ class _TimerCard extends StatelessWidget {
                   tooltip: 'Focus length',
                   initialValue: t.focusMinutes,
                   onSelected: t.setFocus,
-                  itemBuilder: (_) => [for (final m in const [15, 25, 45, 50]) PopupMenuItem(value: m, child: Text('$m min'))],
+                  itemBuilder: (_) => [
+                    for (final m in const [15, 25, 45, 50]) PopupMenuItem(value: m, child: Text('$m min'))
+                  ],
                   child: Padding(
                     padding: const EdgeInsets.all(8),
-                    child: Text('${t.focusMinutes}m', style: TextStyle(color: context.pal.muted, fontWeight: FontWeight.w700)),
+                    child: Text('${t.focusMinutes}m',
+                        style: TextStyle(color: context.pal.muted, fontWeight: FontWeight.w700)),
                   ),
                 ),
               ]),
@@ -1778,7 +1836,9 @@ class PageGridScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(pages[i].title ?? 'Page ${i + 1}',
-                      maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
                 ]),
               ),
             ),
@@ -1815,7 +1875,8 @@ class _Minimap extends StatelessWidget {
               child: ValueListenableBuilder<Rect?>(
                 valueListenable: c.viewRect,
                 builder: (context, r, _) => CustomPaint(
-                    painter: _ViewRectPainter(r == null ? null : Rect.fromLTRB(r.left * k, r.top * k, r.right * k, r.bottom * k),
+                    painter: _ViewRectPainter(
+                        r == null ? null : Rect.fromLTRB(r.left * k, r.top * k, r.right * k, r.bottom * k),
                         Theme.of(context).colorScheme.primary)),
               ),
             ),

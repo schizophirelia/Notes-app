@@ -7,8 +7,15 @@ import 'drive_api.dart';
 
 /// A PDF in the "Notes Inbox" Drive folder.
 class InboxPdf {
-  InboxPdf(this.file, {this.notebookId});
+  InboxPdf(this.file, {this.notebookId, this.path = const [], this.answers});
   final DriveFile file;
+
+  /// Where it belongs in the app: the Drive subfolders it sits in under
+  /// "Notes Inbox" (or a "folder: A/B" line in its Drive description).
+  final List<String> path;
+
+  /// The answer key that came with it ("<title> - answers.pdf"), if any.
+  final DriveFile? answers;
 
   /// The notebook it was imported into, if it was.
   final String? notebookId;
@@ -61,23 +68,77 @@ class DriveInbox {
   /// The PDFs in the Inbox, newest first. Imports whose notebook was deleted
   /// count as new again.
   Future<List<InboxPdf>> list() async {
-    final files = await api.pdfsIn(await api.findInbox());
+    final files = await api.pdfsUnder(await api.findInbox());
     final imported = Map<String, dynamic>.from((await _state(store))['imported'] as Map? ?? const {});
-    final live = {for (final m in await store.listNotebooks()) if (m.deletedAt == null) m.id};
+    final live = {
+      for (final m in await store.listNotebooks())
+        if (m.deletedAt == null) m.id
+    };
+
+    // Pair answer keys with their worksheet in the same folder.
+    String folderOf(List<String> path) => path.join('/');
+    final sheets = {
+      for (final (f, path) in files)
+        if (answerKeyFor(f.name) == null) '${folderOf(path)}|${baseTitle(f.name).toLowerCase()}': f
+    };
+    final keys = <String, DriveFile>{};
+    final paired = <String>{};
+    for (final (f, path) in files) {
+      final base = answerKeyFor(f.name);
+      if (base == null) continue;
+      final sheet = sheets['${folderOf(path)}|${base.toLowerCase()}'];
+      if (sheet == null) continue;
+      keys[sheet.id] = f;
+      paired.add(f.id);
+    }
+    files.sort((a, b) => (b.$1.modified ?? DateTime(0)).compareTo(a.$1.modified ?? DateTime(0)));
     final out = [
-      for (final f in files)
-        InboxPdf(f, notebookId: live.contains(imported[f.id]) ? imported[f.id] as String : null),
+      for (final (f, path) in files)
+        if (!paired.contains(f.id))
+          InboxPdf(f,
+              notebookId: live.contains(imported[f.id]) ? imported[f.id] as String : null,
+              path: folderFromDescription(f.description) ?? path,
+              answers: keys[f.id]),
     ];
     waiting.value = out.where((p) => p.isNew).length;
     return out;
   }
 
-  /// Downloads [pdf] to a temporary file and returns its path.
-  Future<String> download(InboxPdf pdf) async {
-    final bytes = await api.download(pdf.file.id);
+  static String baseTitle(String name) =>
+      name.toLowerCase().endsWith('.pdf') ? name.substring(0, name.length - 4).trim() : name.trim();
+
+  static final _answerRe = RegExp(
+      r'^(.*?)[\s_]*(?:[-–—(\[]|\s|_)[\s_]*(answers?|answer key|mark scheme|solutions?|key)[\s_]*[)\]]?$',
+      caseSensitive: false);
+
+  /// "Sheet 1 - answers.pdf" -> "Sheet 1"; null when it isn't an answer key.
+  static String? answerKeyFor(String name) {
+    final m = _answerRe.firstMatch(baseTitle(name));
+    final base = m?.group(1)?.trim();
+    return base == null || base.isEmpty ? null : base;
+  }
+
+  /// "folder: Anatomy/Practicals" in a Drive description.
+  static List<String>? folderFromDescription(String d) {
+    for (final line in d.split('\n')) {
+      final m = RegExp(r'^\s*(?:folder|subject)\s*:\s*(.+)$', caseSensitive: false).firstMatch(line);
+      if (m == null) continue;
+      final parts = [
+        for (final p in m.group(1)!.split('/'))
+          if (p.trim().isNotEmpty) p.trim()
+      ];
+      if (parts.isNotEmpty) return parts;
+    }
+    return null;
+  }
+
+  /// Downloads [pdf] (or its answer key) to a temporary file and returns its path.
+  Future<String> download(InboxPdf pdf, {bool answers = false}) async {
+    final file = answers ? pdf.answers! : pdf.file;
+    final bytes = await api.download(file.id);
     final dir = Directory('${store.base.path}/inbox_cache');
     await dir.create(recursive: true);
-    final f = File('${dir.path}/${pdf.file.id}.pdf');
+    final f = File('${dir.path}/${file.id}.pdf');
     await f.writeAsBytes(bytes, flush: true);
     return f.path;
   }

@@ -96,13 +96,16 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
-  testWidgets('two-finger tap undoes, three-finger tap redoes', (tester) async {
+  testWidgets('two-finger tap undoes, three-finger tap redoes (when turned on)', (tester) async {
     final nb = Notebook(title: 'Taps');
     await openNotebook(tester, nb);
     final mid = tester.getCenter(find.byType(NotebookScreen));
+    final c = (tester.state(find.byType(NotebookScreen)) as dynamic).c as NotebookController;
     await drag(tester, mid, PointerDeviceKind.stylus);
     expect(nb.pages.first.strokes.length, 1);
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 700)));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1600)));
+    await tester.pump(); // let saved pen settings finish loading
+    if (!c.tapGestures) c.toggleTapGestures(); // off by default
 
     Future<void> tap(int fingers) async {
       final gs = [
