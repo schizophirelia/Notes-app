@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../canvas/notebook_controller.dart';
 import '../models/models.dart';
 import 'audio_service.dart';
+import 'transcript_files.dart';
 
 /// Lecture recording synced to the notes: while recording, every stroke is
 /// stamped with the time; later, tapping the ink plays from that moment and
@@ -121,6 +122,7 @@ class AudioController extends ChangeNotifier {
       current = null;
     }
     c.notebook.recordings.remove(r);
+    await TranscriptFiles(c.store).remove(r);
     for (final p in c.notebook.pages) {
       for (final s in p.strokes) {
         if (s.audioId == r.id) {

@@ -49,7 +49,11 @@ class TemplateStore {
       try {
         const w = 1800.0;
         final img = await page.render(
-            width: w, height: w * page.height / page.width, format: PdfPageImageFormat.jpeg, quality: 90, backgroundColor: '#FFFFFF');
+            width: w,
+            height: w * page.height / page.width,
+            format: PdfPageImageFormat.jpeg,
+            quality: 90,
+            backgroundColor: '#FFFFFF');
         if (img == null) throw StateError('Could not read that PDF page.');
         return await _add(img.bytes, name, page.width, page.height);
       } finally {
@@ -69,7 +73,10 @@ class TemplateStore {
   }
 
   Future<void> remove(PageTemplate t) async {
-    await _save([for (final x in await list()) if (x.id != t.id) x]);
+    await _save([
+      for (final x in await list())
+        if (x.id != t.id) x
+    ]);
     final f = fileOf(t);
     if (await f.exists()) await f.delete();
   }

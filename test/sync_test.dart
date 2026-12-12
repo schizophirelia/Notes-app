@@ -53,7 +53,8 @@ void main() {
     final a = await notebook('Biology');
     final b = await notebook('Maths');
     await DriveSync(store, api).run();
-    final idBefore = drive.files.entries.firstWhere((e) => (e.value['appProperties'] as Map?)?['key'] == 'nb:${a.id}').key;
+    final idBefore =
+        drive.files.entries.firstWhere((e) => (e.value['appProperties'] as Map?)?['key'] == 'nb:${a.id}').key;
 
     a.title = 'Biology 2';
     await store.save(a);

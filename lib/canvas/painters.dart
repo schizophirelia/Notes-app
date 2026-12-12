@@ -105,9 +105,13 @@ class PaperPainter extends CustomPainter {
       case PaperStyle.dots:
         _dots(canvas, Offset.zero & size, kLineSpacing);
       case PaperStyle.graph:
-        _grid(canvas, Offset.zero & size, 20, Paint()
-          ..color = const Color(0xFFE3E9F1)
-          ..strokeWidth = 0.8 * lineScale);
+        _grid(
+            canvas,
+            Offset.zero & size,
+            20,
+            Paint()
+              ..color = const Color(0xFFE3E9F1)
+              ..strokeWidth = 0.8 * lineScale);
         _grid(canvas, Offset.zero & size, 100, _line);
         final axis = Paint()
           ..color = const Color(0xFF7D8BA3)
@@ -196,7 +200,12 @@ class PaperPainter extends CustomPainter {
         final defR = Rect.fromLTWH(col.left, keyR.bottom + 24, col.width * 0.5 - 12, col.height * 0.3);
         final qR = Rect.fromLTWH(defR.right + 24, defR.top, col.width * 0.5 - 12, defR.height);
         final sumR = Rect.fromLTRB(col.left, defR.bottom + 24, col.right, col.bottom);
-        for (final (r, t) in [(keyR, 'KEY IDEAS'), (defR, 'DEFINITIONS & FORMULAS'), (qR, 'QUESTIONS TO REVIEW'), (sumR, 'SUMMARY IN MY OWN WORDS')]) {
+        for (final (r, t) in [
+          (keyR, 'KEY IDEAS'),
+          (defR, 'DEFINITIONS & FORMULAS'),
+          (qR, 'QUESTIONS TO REVIEW'),
+          (sumR, 'SUMMARY IN MY OWN WORDS')
+        ]) {
           _box(canvas, r, radius: 16);
           _label(canvas, t, r.topLeft + const Offset(20, 16), 17);
           _lines(canvas, Rect.fromLTRB(r.left + 20, r.top + 56, r.right - 20, r.bottom - 10), kLineSpacing);
@@ -210,8 +219,12 @@ class PaperPainter extends CustomPainter {
           for (var c = 0; c < cols; c++, n++) {
             final rect = Rect.fromLTWH(m + c * (cw + gap), m + r * (ch + gap), cw, ch);
             _box(canvas, rect, radius: 18);
-            canvas.drawLine(Offset(rect.left + 20, rect.center.dy), Offset(rect.right - 20, rect.center.dy),
-                Paint()..color = _ink..strokeWidth = 1 * lineScale);
+            canvas.drawLine(
+                Offset(rect.left + 20, rect.center.dy),
+                Offset(rect.right - 20, rect.center.dy),
+                Paint()
+                  ..color = _ink
+                  ..strokeWidth = 1 * lineScale);
             _label(canvas, 'Q$n', rect.topLeft + const Offset(18, 14), 16);
             _label(canvas, 'A', Offset(rect.left + 18, rect.center.dy + 12), 16);
           }
@@ -302,7 +315,10 @@ class PaperPainter extends CustomPainter {
         text: text,
         style: TextStyle(
             fontFamily: 'Roboto',
-            color: _labelColor, fontSize: size, fontWeight: FontWeight.w600, letterSpacing: size * 0.08),
+            color: _labelColor,
+            fontSize: size,
+            fontWeight: FontWeight.w600,
+            letterSpacing: size * 0.08),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
@@ -341,7 +357,8 @@ double _pw(double base, double pressure) {
   return base * (0.4 + 0.9 * p);
 }
 
-void paintStroke(Canvas canvas, Stroke s, {bool selected = false, bool faded = false, int? ink, bool darkPaper = false}) {
+void paintStroke(Canvas canvas, Stroke s,
+    {bool selected = false, bool faded = false, int? ink, bool darkPaper = false}) {
   final pts = s.points;
   if (pts.isEmpty) return;
   var color = Color(ink ?? s.color);
@@ -370,7 +387,8 @@ void paintStroke(Canvas canvas, Stroke s, {bool selected = false, bool faded = f
       // A see-through yellow goes muddy on charcoal or navy: use a brighter,
       // pastel version so it glows like a highlighter on a blackboard.
       final a = color.a;
-      paint.color = Color.lerp(color.withValues(alpha: 1), const Color(0xFFFFFFFF), 0.2)!.withValues(alpha: (a * 0.5 + 0.4).clamp(0.0, 0.7));
+      paint.color = Color.lerp(color.withValues(alpha: 1), const Color(0xFFFFFFFF), 0.2)!
+          .withValues(alpha: (a * 0.5 + 0.4).clamp(0.0, 0.7));
     }
     canvas.drawPath(_smoothPath(pts), paint);
     return;
@@ -575,7 +593,8 @@ class OverlayPainter extends CustomPainter {
             ..strokeWidth = 2.5);
     }
     if (liveTape != null) {
-      canvas.drawRRect(RRect.fromRectAndRadius(liveTape!, const Radius.circular(6)), Paint()..color = const Color(0xAAFFC94D));
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(liveTape!, const Radius.circular(6)), Paint()..color = const Color(0xAAFFC94D));
     }
     if (live != null) paintStroke(canvas, live!);
     if (laser.length > 1) {
@@ -600,10 +619,8 @@ class OverlayPainter extends CustomPainter {
     }
     if (selectionBox != null) {
       final r = selectionBox!.inflate(8);
-      canvas.drawRRect(RRect.fromRectAndRadius(r, const Radius.circular(6)),
-          Paint()..color = const Color(0x142979FF));
-      _dashed(canvas, Path()..addRRect(RRect.fromRectAndRadius(r, const Radius.circular(6))),
-          const Color(0xFF2979FF));
+      canvas.drawRRect(RRect.fromRectAndRadius(r, const Radius.circular(6)), Paint()..color = const Color(0x142979FF));
+      _dashed(canvas, Path()..addRRect(RRect.fromRectAndRadius(r, const Radius.circular(6))), const Color(0xFF2979FF));
       // Resize handle: a blue dot with a diagonal double arrow.
       final h = r.bottomRight;
       canvas.drawCircle(h + const Offset(0, 2), 15, Paint()..color = const Color(0x33000000));
@@ -767,7 +784,9 @@ class LinkPainter extends CustomPainter {
     for (final l in links) {
       final rr = RRect.fromRectAndRadius(l.rect, const Radius.circular(8));
       canvas.drawRRect(rr, Paint()..color = const Color(0x104C5FD5));
-      canvas.drawLine(l.rect.bottomLeft + const Offset(6, 0), l.rect.bottomRight - const Offset(6, 0),
+      canvas.drawLine(
+          l.rect.bottomLeft + const Offset(6, 0),
+          l.rect.bottomRight - const Offset(6, 0),
           Paint()
             ..color = const Color(0xFF4C5FD5)
             ..strokeWidth = 2.5

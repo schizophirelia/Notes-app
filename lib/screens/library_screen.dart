@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../canvas/notebook_controller.dart' show NotebookController;
 import '../data/local_store.dart';
 import '../import/importer.dart';
 import '../models/models.dart';
@@ -11,6 +12,8 @@ import '../study/study_stats.dart';
 import '../services/app_version.dart';
 import '../services/language.dart' show addToGoogleCalendar;
 import '../services/launch_actions.dart';
+import '../study/answer_keys.dart';
+import '../sync/drive_api.dart' show DriveFile;
 import '../sync/drive_inbox.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
@@ -22,6 +25,7 @@ import 'inbox_sheet.dart';
 import 'lock.dart';
 import 'notebook_screen.dart';
 import 'stats_screen.dart';
+import 'tool_panels.dart' show kAnswerKeyColor;
 import 'sync_sheet.dart';
 
 /// What the main area shows.
@@ -215,7 +219,9 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     _inboxCheckedAt = DateTime.now();
     try {
       final inbox = DriveInbox(store, inboxApi());
-      final fresh = (await inbox.list()).where((p) => p.isNew).toList();
+      final all = await inbox.list();
+      await _syncAnswerKeys(inbox, all);
+      final fresh = all.where((p) => p.isNew && !p.isAnswerKey).toList();
       if (fresh.isEmpty || !mounted || !await DriveInbox.autoImport(store)) return;
       String? last;
       for (final p in fresh.reversed) {
@@ -249,6 +255,17 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     }
   }
 
+  Future<void> _syncAnswerKeys(DriveInbox inbox, List<InboxPdf> all) async {
+    final done = await syncAnswerKeys(store, inbox, all);
+    if (done.isEmpty || !mounted) return;
+    await _reload();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(done.length == 1
+            ? 'Answer key for "${done.first}" is up to date'
+            : 'Answer keys updated for ${done.length} worksheets')));
+  }
+
   /// Opens a PDF from Claude: downloads it and imports it into the Inbox
   /// folder, or opens the notebook it was already imported into.
   Future<String?> _inboxImport(DriveInbox inbox, InboxPdf pdf, {bool open = true, bool quiet = false}) async {
@@ -262,6 +279,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
         open: false,
         quiet: quiet,
         fetch: () => inbox.download(pdf),
+        answerKey: pdf.answers,
         fetchAnswers: pdf.answers == null ? null : () => inbox.download(pdf, answers: true));
     if (id != null) await inbox.markImported(pdf, id);
     await inbox.clearCache();
@@ -508,7 +526,8 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       bool open = true,
       bool quiet = false,
       Future<String> Function()? fetch,
-      Future<String> Function()? fetchAnswers}) async {
+      Future<String> Function()? fetchAnswers,
+      DriveFile? answerKey}) async {
     if (!mounted) return null;
     final nb = Notebook(
       title: title,
@@ -528,17 +547,17 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       progress.value = (0, 0);
       final pages = await Importer(store).renderPdf(nb.id, file, onProgress: (d, t) => progress.value = (d, t));
       if (pages.isEmpty) throw StateError('No pages found');
+      nb.pages = pages;
       if (fetchAnswers != null) {
         try {
-          final keys = await Importer(store).renderAnswers(nb.id, await fetchAnswers());
-          for (var i = 0; i < keys.length && i < pages.length; i++) {
-            pages[i].answers = keys[i];
-          }
+          await AnswerKeys(store).attachPdf(nb, await fetchAnswers(),
+              name: answerKey == null ? 'Answer key' : DriveInbox.baseTitle(answerKey.name),
+              driveId: answerKey?.id,
+              sourceModified: answerKey?.modified);
         } catch (_) {
           // The worksheet still comes in without its answers.
         }
       }
-      nb.pages = pages;
       nb.design.coverImage = pages.first.images.first.file;
       await store.save(nb);
       if (!mounted) return nb.id;
@@ -1539,6 +1558,28 @@ class _NotebookTile extends StatelessWidget {
                       ),
                     ),
                   ),
+                if (meta.answerKeys > 0 && !meta.locked && !inTrash)
+                  Positioned(
+                    right: 16,
+                    bottom: 10,
+                    child: Tooltip(
+                      message: meta.answerKeys == 1 ? 'Has an answer key' : 'Has ${meta.answerKeys} answer keys',
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: kAnswerKeyColor,
+                          borderRadius: BorderRadius.circular(8),
+                          boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 4, offset: Offset(0, 2))],
+                        ),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(AppIcons.answerKey, size: 13, color: Colors.white),
+                          const SizedBox(width: 3),
+                          Text(meta.answerKeys == 1 ? 'Key' : '${meta.answerKeys} keys',
+                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Colors.white)),
+                        ]),
+                      ),
+                    ),
+                  ),
                 if (examCountdown(meta.examDate) case final exam?)
                   Positioned(
                     left: 8,
@@ -1796,4 +1837,36 @@ class _TagDialogState extends State<_TagDialog> {
       ],
     );
   }
+}
+
+/// Keeps answer keys from Drive up to date: a key Claude sends later for a
+/// worksheet you already have is attached, and a key that was changed on
+/// Drive replaces the old version. Open notebooks, and keys you removed,
+/// are left alone. Returns the titles of the notebooks that changed.
+Future<List<String>> syncAnswerKeys(LocalStore store, DriveInbox inbox, List<InboxPdf> all) async {
+  final removed = await DriveInbox.removedKeys(store);
+  final done = <String>[];
+  for (final pdf in all) {
+    final id = pdf.notebookId;
+    final keyFile = pdf.isAnswerKey ? pdf.file : pdf.answers;
+    if (id == null || keyFile == null || removed.contains(keyFile.id)) continue;
+    if (NotebookController.openNotebooks.contains(id)) continue;
+    final nb = await store.loadNotebook(id);
+    if (nb == null) continue;
+    final have = AnswerKeys.fromDriveFile(nb, keyFile.id);
+    if (have != null && !AnswerKeys.isOutdated(have, keyFile.modified)) continue;
+    try {
+      await AnswerKeys(store).attachPdf(nb, await inbox.downloadFile(keyFile),
+          name: DriveInbox.baseTitle(keyFile.name),
+          driveId: keyFile.id,
+          sourceModified: keyFile.modified,
+          replace: have);
+      await store.save(nb);
+      done.add(nb.title);
+    } catch (_) {
+      // Try again on the next check.
+    }
+  }
+  await inbox.clearCache();
+  return done;
 }

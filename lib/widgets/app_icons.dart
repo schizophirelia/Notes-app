@@ -133,6 +133,7 @@ abstract final class AppIcons {
   static const answerKey = IconData(0xe73c, fontFamily: 'SymbolsRoundedFill'); // key
   static const exam = IconData(0xe80c, fontFamily: 'SymbolsRounded'); // school
   static const history = IconData(0xe8b3, fontFamily: 'SymbolsRounded'); // history
+  static const transcript = IconData(0xf8ec, fontFamily: 'SymbolsRounded'); // transcribe
 
   /// The filled look of a regular icon, for selected items.
   static IconData filled(IconData icon) => _filled[icon.codePoint] ?? icon;
@@ -229,5 +230,6 @@ abstract final class AppIcons {
     0xf5d2: IconData(0xf5d2, fontFamily: 'SymbolsRoundedFill'),
     0xf779: IconData(0xf779, fontFamily: 'SymbolsRoundedFill'),
     0xf7e4: IconData(0xf7e4, fontFamily: 'SymbolsRoundedFill'),
+    0xf8ec: IconData(0xf8ec, fontFamily: 'SymbolsRoundedFill'),
   };
 }

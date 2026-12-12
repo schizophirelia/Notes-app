@@ -3,6 +3,9 @@
 // zoom, then visits the stats screen. Any Flutter error fails the run.
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:study_app/canvas/notebook_controller.dart';
@@ -13,6 +16,10 @@ import 'package:study_app/screens/notebook_screen.dart';
 import 'package:study_app/screens/stats_screen.dart';
 import 'package:study_app/screens/sync_sheet.dart' show AutoSync;
 import 'package:study_app/screens/tool_panels.dart';
+import 'package:study_app/audio/transcriber.dart';
+import 'package:whisper_kit/whisper_kit.dart' show WhisperModel;
+
+import 'speech_sample.g.dart';
 
 Future<void> settle(WidgetTester t, [int frames = 12]) async {
   for (var i = 0; i < frames; i++) {
@@ -131,4 +138,20 @@ void main() {
     final saved = await store.loadNotebook(nb.id);
     expect(saved?.pages.first.strokes.length, 2);
   });
+
+  testWidgets('a recording is transcribed on the device', (t) async {
+    if (speechSampleM4a.isEmpty) {
+      markTestSkipped('No speech sample in this build');
+      return;
+    }
+    final dir = await Directory.systemTemp.createTemp('speech');
+    final file = File('${dir.path}/sample.m4a')..writeAsBytesSync(base64Decode(speechSampleM4a));
+    final stages = <String>[];
+    final lines = await DeviceTranscriber(modelOverride: WhisperModel.tiny)
+        .transcribe(file.path, language: 'en', onProgress: (s, _) => stages.add(s));
+    final text = lines.map((l) => l.text).join(' ').toLowerCase();
+    // ignore: avoid_print
+    print('TRANSCRIPT: $text');
+    expect(text, anyOf(contains('cell'), contains('mitochondria'), contains('chloroplast'), contains('power')));
+  }, timeout: const Timeout(Duration(minutes: 15)));
 }

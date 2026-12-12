@@ -95,7 +95,11 @@ class PageRenderer {
         text: TextSpan(
             text: s.value,
             style: TextStyle(
-                fontSize: s.size * 0.62, fontWeight: FontWeight.w800, color: Colors.white, height: 1, fontFamily: 'Roboto')),
+                fontSize: s.size * 0.62,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+                height: 1,
+                fontFamily: 'Roboto')),
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, b.center - Offset(tp.width / 2, tp.height / 2));

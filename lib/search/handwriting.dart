@@ -61,9 +61,7 @@ List<List<Stroke>> groupLines(List<Stroke> strokes) {
       lines[i] = (lines[i].$1.expandToInclude(b), [...lines[i].$2, s]);
     }
   }
-  return [
-    for (final l in lines) l.$2..sort((a, b) => a.bounds.left.compareTo(b.bounds.left))
-  ];
+  return [for (final l in lines) l.$2..sort((a, b) => a.bounds.left.compareTo(b.bounds.left))];
 }
 
 /// Re-reads the handwriting on pages whose ink changed since last time.

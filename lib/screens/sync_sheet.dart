@@ -28,7 +28,15 @@ class AutoSync {
 
   static Future<void> _go(LocalStore store) async {
     final state = await SyncState.load(store);
-    if (!state.enabled || DriveSync.running) return;
+    if (DriveSync.running) return;
+    if (!state.enabled) {
+      // Full sync is off, but transcripts still go to Drive when Google is
+      // signed in (for the PDFs-from-Claude inbox, say).
+      try {
+        await DriveSync(store, DriveApi(GoogleAuth.instance.token)).transcriptsOnly();
+      } catch (_) {}
+      return;
+    }
     try {
       await DriveSync(store, DriveApi(GoogleAuth.instance.token)).run();
       lastError = null;

@@ -7,8 +7,16 @@ import '../canvas/painters.dart';
 import '../models/models.dart';
 
 const List<int> kCoverColors = [
-  0xFF3F51B5, 0xFF1E88E5, 0xFF00897B, 0xFF43A047, 0xFFF9A825,
-  0xFFEF6C00, 0xFFD81B60, 0xFF8E24AA, 0xFF5D4037, 0xFF37474F,
+  0xFF3F51B5,
+  0xFF1E88E5,
+  0xFF00897B,
+  0xFF43A047,
+  0xFFF9A825,
+  0xFFEF6C00,
+  0xFFD81B60,
+  0xFF8E24AA,
+  0xFF5D4037,
+  0xFF37474F,
 ];
 const List<String> kCoverPatterns = ['plain', 'stripe', 'dots', 'linen', 'grid'];
 
@@ -31,9 +39,13 @@ class NotebookCover extends StatelessWidget {
       child: Stack(fit: StackFit.expand, children: [
         if (showImage)
           imageBytes != null
-              ? Image.memory(imageBytes!, fit: BoxFit.cover, cacheWidth: 400,
+              ? Image.memory(imageBytes!,
+                  fit: BoxFit.cover,
+                  cacheWidth: 400,
                   errorBuilder: (_, __, ___) => ColoredBox(color: Color(design.coverColor)))
-              : Image.file(imageFile!, fit: BoxFit.cover, cacheWidth: 400,
+              : Image.file(imageFile!,
+                  fit: BoxFit.cover,
+                  cacheWidth: 400,
                   errorBuilder: (_, __, ___) => ColoredBox(color: Color(design.coverColor)))
         else
           CustomPaint(painter: _CoverPainter(Color(design.coverColor), design.coverPattern)),
@@ -91,7 +103,8 @@ class NotebookCover extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: Color(0xFF263238), height: 1.2),
+                style:
+                    const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: Color(0xFF263238), height: 1.2),
               ),
             ),
           ),
@@ -178,7 +191,10 @@ class PaperPreview extends StatelessWidget {
           boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 6, offset: Offset(0, 2))],
         ),
         child: FittedBox(
-          child: SizedBox(width: w, height: h, child: CustomPaint(painter: PaperPainter(paper, color: color, lineScale: lineScale))),
+          child: SizedBox(
+              width: w,
+              height: h,
+              child: CustomPaint(painter: PaperPainter(paper, color: color, lineScale: lineScale))),
         ),
       ),
     );
@@ -211,7 +227,8 @@ class LayoutGrid extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(top: 6, bottom: 8),
           child: Text(g.label.toUpperCase(),
-              style: text.labelSmall?.copyWith(letterSpacing: 1.1, color: const Color(0xFF7A8296), fontWeight: FontWeight.w700)),
+              style: text.labelSmall
+                  ?.copyWith(letterSpacing: 1.1, color: const Color(0xFF7A8296), fontWeight: FontWeight.w700)),
         ),
         Wrap(spacing: 14, runSpacing: 14, children: [
           for (final p in PaperStyle.values.where((p) => p.group == g))
@@ -264,7 +281,8 @@ Future<PaperStyle?> showLayoutPicker(BuildContext context,
       expand: false,
       initialChildSize: 0.75,
       maxChildSize: 0.92,
-      builder: (ctx, scroll) => ListView(controller: scroll, padding: const EdgeInsets.fromLTRB(24, 0, 24, 24), children: [
+      builder: (ctx, scroll) =>
+          ListView(controller: scroll, padding: const EdgeInsets.fromLTRB(24, 0, 24, 24), children: [
         Text(title, style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
         const SizedBox(height: 16),
         LayoutGrid(

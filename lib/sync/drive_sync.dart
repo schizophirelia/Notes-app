@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
+import '../audio/transcript_files.dart';
 import '../data/local_store.dart';
 import 'drive_api.dart';
 
@@ -69,12 +70,29 @@ class DriveSync {
     }
   }
 
+  /// Only the transcripts, for when full sync is off.
+  Future<int> transcriptsOnly() async {
+    if (_running) return 0;
+    _running = true;
+    try {
+      final state = await SyncState.load(store);
+      final n = await _syncTranscripts(state.hashes);
+      await state.save(store);
+      return n;
+    } finally {
+      _running = false;
+    }
+  }
+
   Future<SyncResult> _run() async {
     final state = await SyncState.load(store);
     final folder = (await api.findFolder())?.id ?? await api.createFolder();
-    final remote = {for (final f in await api.children(folder)) if (f.key != null) f.key!: f};
+    final remote = {
+      for (final f in await api.children(folder))
+        if (f.key != null) f.key!: f
+    };
     final hashes = state.hashes;
-    hashes.removeWhere((k, _) => !remote.containsKey(k));
+    hashes.removeWhere((k, _) => !k.startsWith('tr:') && !remote.containsKey(k));
     var uploaded = 0, removed = 0;
 
     Future<void> put(String key, String name, List<int> bytes, String mime, Map<String, String> props) async {
@@ -119,6 +137,8 @@ class DriveSync {
       }
     }
 
+    uploaded += await _syncTranscripts(hashes);
+
     final library = jsonEncode({
       'version': 1,
       'folders': [for (final f in await store.loadFolders()) f.toJson()],
@@ -138,6 +158,49 @@ class DriveSync {
       ..notebooks = metas.length;
     await state.save(store);
     return SyncResult(uploaded, removed, metas.length);
+  }
+
+  /// Copies each recording's transcript into the "Notes transcripts" folder
+  /// as a Google Doc (named after the notebook and recording), and trashes
+  /// the Docs of recordings that were deleted.
+  Future<int> _syncTranscripts(Map<String, dynamic> hashes) async {
+    final files = await TranscriptFiles(store).all();
+    final folder = (await api.findTranscripts())?.id ?? (files.isEmpty ? null : await api.createTranscripts());
+    if (folder == null) return 0;
+    final remote = {
+      for (final f in await api.children(folder))
+        if (f.key != null) f.key!: f
+    };
+    hashes.removeWhere((k, _) => k.startsWith('tr:') && !remote.containsKey(k));
+    var n = 0;
+    final live = <String>{};
+    for (final f in files) {
+      final id = f.uri.pathSegments.last.replaceAll('.txt', '');
+      final key = 'tr:$id';
+      live.add(key);
+      final text = await f.readAsString();
+      final bytes = utf8.encode(text);
+      final h = md5.convert(bytes).toString();
+      if (remote.containsKey(key) && hashes[key] == h) continue;
+      final title = text.split('\n').first.trim();
+      final fid = await api.upload(
+          id: remote[key]?.id,
+          name: title.isEmpty ? 'Transcript' : title,
+          parent: folder,
+          bytes: bytes,
+          mime: 'text/plain',
+          driveMime: 'application/vnd.google-apps.document',
+          props: {'key': key, 'kind': 'transcript'});
+      remote[key] = DriveFile(fid, title, {'key': key}, DateTime.now());
+      hashes[key] = h;
+      n++;
+    }
+    for (final e in remote.entries.toList()) {
+      if (live.contains(e.key)) continue;
+      await api.trash(e.value.id);
+      hashes.remove(e.key);
+    }
+    return n;
   }
 
   static String _mime(String name) {

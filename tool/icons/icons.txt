@@ -127,3 +127,4 @@ streak f local_fire_department
 answerKey f key
 exam r school
 history r history
+transcript r transcribe

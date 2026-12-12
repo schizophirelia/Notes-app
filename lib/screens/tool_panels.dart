@@ -6,8 +6,17 @@ import '../canvas/notebook_controller.dart';
 import '../canvas/painters.dart' show paintStroke;
 import '../models/models.dart';
 import '../theme.dart';
+import '../data/local_store.dart';
+import '../import/importer.dart';
+import '../study/answer_keys.dart';
+import '../sync/drive_api.dart';
+import '../sync/drive_inbox.dart';
+import 'inbox_sheet.dart' show inboxApi, inboxConfigured;
 import '../widgets/app_icons.dart';
+import '../widgets/tool_glyph.dart';
 import '../widgets/color_picker.dart';
+
+part 'answer_keys_panel.dart';
 
 /// Tape colours offered in the tape panel.
 const List<int> kTapeColors = [
@@ -410,13 +419,7 @@ class PenPanel extends StatelessWidget {
             segments: [
               for (final (st, label) in _penStyles)
                 ButtonSegment(
-                    value: st,
-                    label: Text(label),
-                    icon: Icon(switch (st) {
-                      StrokeTool.fountain => AppIcons.fountain,
-                      StrokeTool.pencil => AppIcons.pencil,
-                      _ => AppIcons.ballpoint,
-                    })),
+                    value: st, label: Text(label), icon: ToolGlyph(glyphForPen(st), ink: Color(c.penColor), size: 22)),
             ],
             selected: {c.penStyle},
             onSelectionChanged: (s) => c.setPenStyle(s.first),
@@ -453,6 +456,8 @@ class PenPanel extends StatelessWidget {
             ),
           ]),
           const SizedBox(height: 4),
+          _SwitchRow('Pressure', c.pressureOn, () => c.setPressureOn(!c.pressureOn),
+              hint: 'Press harder for a thicker line'),
           _SwitchRow('Snap shapes', c.shapeSnap, c.toggleShapeSnap, hint: 'Hold the pen still at the end of a shape'),
           _SwitchRow('Ruler', c.rulerOn, c.toggleRuler),
           const _Label('Pen and touch'),

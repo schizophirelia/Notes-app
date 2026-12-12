@@ -53,8 +53,9 @@ class SecureKeyStore implements KeyStore {
   }
 
   @override
-  Future<void> write(String? key) =>
-      key == null || key.isEmpty ? _s.delete(key: 'claude_api_key') : _s.write(key: 'claude_api_key', value: key.trim());
+  Future<void> write(String? key) => key == null || key.isEmpty
+      ? _s.delete(key: 'claude_api_key')
+      : _s.write(key: 'claude_api_key', value: key.trim());
 }
 
 class MemoryKeyStore implements KeyStore {
@@ -133,7 +134,10 @@ class AiReply {
           if (b['type'] == 'text') b['text'] as String
       ].join('\n').trim();
 
-  List<Map<String, dynamic>> get toolUses => [for (final b in content) if (b['type'] == 'tool_use') b];
+  List<Map<String, dynamic>> get toolUses => [
+        for (final b in content)
+          if (b['type'] == 'tool_use') b
+      ];
 }
 
 /// Sends a request to the Messages API. Swappable for tests.
@@ -229,10 +233,8 @@ class Claude {
     final usage = (json['usage'] as Map?)?.cast<String, dynamic>() ?? const {};
     final cost = costOf(usage);
     await budget.add(cost);
-    final reply = AiReply(
-        [for (final b in json['content'] as List? ?? const []) (b as Map).cast<String, dynamic>()],
-        json['stop_reason'] as String?,
-        cost);
+    final reply = AiReply([for (final b in json['content'] as List? ?? const []) (b as Map).cast<String, dynamic>()],
+        json['stop_reason'] as String?, cost);
     if (reply.stopReason == 'refusal') throw AiError('Claude declined that one. Try rewording it.');
     return reply;
   }

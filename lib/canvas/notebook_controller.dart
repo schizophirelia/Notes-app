@@ -86,7 +86,17 @@ const List<int> kHighlighterColors = [
 /// edited, selection, and undo/redo (whole-page snapshots, so every kind of
 /// edit is undoable the same way).
 class NotebookController extends ChangeNotifier {
-  NotebookController(this.notebook, this.store);
+  NotebookController(this.notebook, this.store) {
+    openNotebooks.add(notebook.id);
+    live[notebook.id] = this;
+  }
+
+  /// The controller of each notebook open on screen, by notebook id.
+  static final live = <String, NotebookController>{};
+
+  /// Notebooks open on screen right now; background jobs leave them alone
+  /// so they don't overwrite what you're writing.
+  static final openNotebooks = <String>{};
 
   /// Ticks while a stroke, lasso or laser is being drawn. Only the overlay
   /// layer listens, so the rest of the screen is not rebuilt for every point.
@@ -133,11 +143,36 @@ class NotebookController extends ChangeNotifier {
 
   /// Answer keys are hidden until you ask for them.
   bool showAnswers = false;
-  bool get hasAnswers => notebook.pages.any((p) => p.answers != null);
+  bool get hasAnswers => notebook.answerKeys.isNotEmpty;
+
+  /// How strongly the answers show over the page, 0.2 to 1.
+  double answersOpacity = 1;
 
   void toggleAnswers() {
     showAnswers = !showAnswers;
     notifyListeners();
+  }
+
+  /// The answer picture for [p] from the key being shown, if any.
+  String? answerFor(NotePage p) => showAnswers ? notebook.currentKey?.pages[p.id] : null;
+
+  void setAnswersOpacity(double v) {
+    answersOpacity = v.clamp(0.2, 1.0);
+    notifyListeners();
+  }
+
+  /// Shows key [id] (and turns answers on).
+  void showKey(String id) {
+    notebook.activeKey = id;
+    showAnswers = true;
+    changed();
+  }
+
+  /// Call after adding, replacing, renaming or removing a key.
+  void answerKeysChanged({bool show = false}) {
+    if (show) showAnswers = true;
+    if (notebook.answerKeys.isEmpty) showAnswers = false;
+    changed();
   }
 
   /// Whole-stroke eraser (true) or one that rubs out only what it touches.
@@ -300,6 +335,8 @@ class NotebookController extends ChangeNotifier {
     _holdTimer?.cancel();
     _laserTimer?.cancel();
     liveTick.dispose();
+    openNotebooks.remove(notebook.id);
+    if (live[notebook.id] == this) live.remove(notebook.id);
     store.save(notebook);
     super.dispose();
   }
@@ -313,6 +350,7 @@ class NotebookController extends ChangeNotifier {
     presets = [for (final j in p['penPresets'] as List? ?? []) PenPreset.fromJson(j as List)];
     shapeSnap = p['shapeSnap'] as bool? ?? true;
     smoothing = (p['smoothing'] as int? ?? 1).clamp(0, 2);
+    pressureOn = p['pressure'] as bool? ?? true;
     // 'penOnly' replaced 'stylusOnly' when pen-only became the default.
     stylusOnly = p['penOnly'] as bool? ?? true;
     penEverSeen = p['penSeen'] as bool? ?? false;
@@ -342,6 +380,7 @@ class NotebookController extends ChangeNotifier {
     p['penPresets'] = [for (final x in presets) x.toJson()];
     p['shapeSnap'] = shapeSnap;
     p['smoothing'] = smoothing;
+    p['pressure'] = pressureOn;
     p['penStyle'] = penStyle.name;
     p['penOnly'] = stylusOnly;
     p['penSeen'] = penEverSeen;
@@ -381,6 +420,15 @@ class NotebookController extends ChangeNotifier {
 
   /// Handwriting smoothing: 0 off, 1 light, 2 strong.
   int smoothing = 1;
+
+  /// Pressing harder makes thicker lines (pref 'pressure').
+  bool pressureOn = true;
+
+  void setPressureOn(bool on) {
+    pressureOn = on;
+    notifyListeners();
+    _savePenPrefs();
+  }
 
   ViewMode viewMode = ViewMode.scroll;
 
@@ -596,11 +644,12 @@ class NotebookController extends ChangeNotifier {
 
   void beginStroke(Offset p, double pressure, {(Offset, Offset)? guide}) {
     final hl = tool == Tool.highlighter;
+    _pressure = pressureOn ? pressure : 0.5;
     strokeGuide = guide;
     _snapped = false;
     final start = guide == null ? p : _project(p, guide);
     liveStroke = Stroke(
-      points: [InkPoint(start.dx, start.dy, pressure)],
+      points: [InkPoint(start.dx, start.dy, _pressure)],
       color: hl ? highlighterColor : penColor,
       width: hl ? highlighterWidth : penWidth,
       tool: hl ? StrokeTool.highlighter : penStyle,
@@ -620,13 +669,29 @@ class NotebookController extends ChangeNotifier {
     return a + ab * t;
   }
 
-  void extendStroke(Offset p, double pressure) {
+  /// Smoothed pressure of the stroke being drawn.
+  double _pressure = 0.5;
+
+  /// [minStep] is the smallest move worth a new point, in page units: the
+  /// canvas passes a third of a screen pixel, so zoomed in you keep detail.
+  void extendStroke(Offset p, double pressure, {double minStep = 0.8}) {
     final s = liveStroke;
     if (s == null || _snapped) return;
     final q = strokeGuide == null ? p : _project(p, strokeGuide!);
     final last = s.points.last;
-    if ((Offset(last.x, last.y) - q).distance < 0.8) return; // skip jitter
-    s.points.add(InkPoint(q.dx, q.dy, pressure));
+    if ((Offset(last.x, last.y) - q).distance < minStep) return; // skip jitter
+    // Pressure is eased so a single noisy reading can't blob or pinch the
+    // line. The pen lands lightly, so the first points take the pressure
+    // that follows instead of starting thin.
+    final raw = pressureOn ? pressure : 0.5;
+    _pressure = _pressure + (raw - _pressure) * 0.4;
+    if (s.points.length < 4 && pressureOn) {
+      for (var i = 0; i < s.points.length; i++) {
+        final o = s.points[i];
+        if (o.pressure < _pressure) s.points[i] = InkPoint(o.x, o.y, _pressure);
+      }
+    }
+    s.points.add(InkPoint(q.dx, q.dy, _pressure));
     if (strokeGuide == null) _armHold();
     _tick();
   }
@@ -736,8 +801,7 @@ class NotebookController extends ChangeNotifier {
       if (!s.bounds.inflate(r).contains(p)) continue;
       final reach = r + s.width / 2;
       final pts = s.points;
-      if (!pts.any((q) => (q.offset - p).distance <= reach) &&
-          !_segmentsNear(pts, p, reach)) {
+      if (!pts.any((q) => (q.offset - p).distance <= reach) && !_segmentsNear(pts, p, reach)) {
         continue;
       }
       // Densify long segments so a cut lands where the eraser is.
@@ -749,7 +813,8 @@ class NotebookController extends ChangeNotifier {
           final steps = ((b.offset - a.offset).distance / math.max(2.0, r / 3)).floor();
           for (var k = 1; k < steps; k++) {
             final t = k / steps;
-            dense.add(InkPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.pressure + (b.pressure - a.pressure) * t));
+            dense.add(
+                InkPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.pressure + (b.pressure - a.pressure) * t));
           }
         }
       }
@@ -757,7 +822,8 @@ class NotebookController extends ChangeNotifier {
       var run = <InkPoint>[];
       void flush() {
         if (run.length >= 2) {
-          pieces.add(Stroke(points: run, color: s.color, width: s.width, tool: s.tool, audioId: s.audioId, audioMs: s.audioMs));
+          pieces.add(Stroke(
+              points: run, color: s.color, width: s.width, tool: s.tool, audioId: s.audioId, audioMs: s.audioMs));
         }
         run = [];
       }
@@ -970,10 +1036,22 @@ class NotebookController extends ChangeNotifier {
   }
 
   Map<String, List<Map<String, dynamic>>> _selectedJson() => {
-        'strokes': [for (final s in page.strokes) if (selection.contains(s.id)) s.toJson()],
-        'texts': [for (final t in page.texts) if (selection.contains(t.id)) t.toJson()],
-        'stickers': [for (final s in page.stickers) if (selection.contains(s.id)) s.toJson()],
-        'images': [for (final i in _freeImages) if (selection.contains(i.id)) i.toJson()],
+        'strokes': [
+          for (final s in page.strokes)
+            if (selection.contains(s.id)) s.toJson()
+        ],
+        'texts': [
+          for (final t in page.texts)
+            if (selection.contains(t.id)) t.toJson()
+        ],
+        'stickers': [
+          for (final s in page.stickers)
+            if (selection.contains(s.id)) s.toJson()
+        ],
+        'images': [
+          for (final i in _freeImages)
+            if (selection.contains(i.id)) i.toJson()
+        ],
       };
 
   void _removeSelected() {
@@ -1173,8 +1251,8 @@ class NotebookController extends ChangeNotifier {
       editingTextId = existing.id;
     } else {
       checkpoint();
-      final t = TextBlock(
-          x: p.dx, y: p.dy - 14, width: (page.width - p.dx - 40).clamp(160, 700).toDouble(), color: penColor);
+      final t =
+          TextBlock(x: p.dx, y: p.dy - 14, width: (page.width - p.dx - 40).clamp(160, 700).toDouble(), color: penColor);
       page.texts.add(t);
       editingTextId = t.id;
       changed();
@@ -1259,7 +1337,12 @@ class NotebookController extends ChangeNotifier {
     final ids = ink.map((s) => s.id).toSet();
     page.strokes.removeWhere((s) => ids.contains(s.id));
     final t = TextBlock(
-        x: box.left, y: box.top, width: math.max(box.width + 40, 120), text: lines.join('\n'), fontSize: size, color: ink.first.color);
+        x: box.left,
+        y: box.top,
+        width: math.max(box.width + 40, 120),
+        text: lines.join('\n'),
+        fontSize: size,
+        color: ink.first.color);
     page.texts.add(t);
     selection = {t.id};
     changed();
@@ -1287,13 +1370,28 @@ class NotebookController extends ChangeNotifier {
       }
       final size = (box.height / 1.5).clamp(12.0, 64.0);
       final t = TextBlock(
-          x: box.left, y: box.top, width: math.max(box.width + 40, 120), text: text, fontSize: size, color: line.first.color);
+          x: box.left,
+          y: box.top,
+          width: math.max(box.width + 40, 120),
+          text: text,
+          fontSize: size,
+          color: line.first.color);
       page.texts.add(t);
     }
     page.strokes.removeWhere((s) => ids.contains(s.id));
     selection = {};
     changed();
     return made.length;
+  }
+
+  /// Adds a page after this one holding [lines] as typed text (a transcript).
+  void addTextPage(String title, String text) {
+    checkpointPages();
+    final p = notebook.design.newPage()..title = title;
+    p.texts.add(TextBlock(x: 70, y: 90, width: p.width - 140, text: text, fontSize: 17));
+    notebook.pages.insert(pageIndex + 1, p);
+    changed();
+    goToPage(pageIndex + 1);
   }
 
   void startTextEdit(TextBlock t) => _textBefore = t.text;

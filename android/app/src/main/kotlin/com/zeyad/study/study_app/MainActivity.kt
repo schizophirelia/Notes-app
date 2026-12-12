@@ -36,6 +36,25 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
+        // Recordings to 16 kHz WAV for on-device transcription, off the UI thread.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "notes/audio").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "toWav16k" -> {
+                    val input = call.argument<String>("input")!!
+                    val output = call.argument<String>("output")!!
+                    val main = android.os.Handler(mainLooper)
+                    Thread {
+                        try {
+                            val ms = AudioToWav.convert(input, output)
+                            main.post { result.success(ms) }
+                        } catch (e: Exception) {
+                            main.post { result.error("audio", e.message ?: e.toString(), null) }
+                        }
+                    }.start()
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

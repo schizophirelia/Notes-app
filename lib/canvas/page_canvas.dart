@@ -173,8 +173,9 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   /// Scale that fits the layout on screen: page width, or a whole page in book mode.
   double get _fitScale => c.viewMode == ViewMode.book
-      ? math.min(_viewport.width / (_maxW + 48),
-          (_viewport.height - widget.topInset - widget.bottomInset) / (_maxH + 16)).clamp(0.05, 3.0)
+      ? math
+          .min(_viewport.width / (_maxW + 48), (_viewport.height - widget.topInset - widget.bottomInset) / (_maxH + 16))
+          .clamp(0.05, 3.0)
       : math.min(_viewport.width / (_docWidth + 48), 3.0);
 
   /// Offset that shows page [i] (book mode: centred; otherwise at the top).
@@ -314,7 +315,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       _clamp();
       final to = (_scale, _offset);
       _scale = from.$1;
-    _offset = from.$2;
+      _offset = from.$2;
       _glideTo(to.$1, to.$2);
     };
   }
@@ -327,6 +328,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     _zoomLabelTimer?.cancel();
     _viewTick.dispose();
     _zoomLabel.dispose();
+    _hoverAt.dispose();
     super.dispose();
   }
 
@@ -337,7 +339,12 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     if (c.viewMode == ViewMode.book && (_scale - _fitScale).abs() < 0.02) {
       // Book mode: a swipe turns the page; otherwise settle on the nearest one.
       final here = _pageAt(_toDoc(_viewport.center(Offset.zero)));
-      final to = (px.dx < -300 ? here + 1 : px.dx > 300 ? here - 1 : here).clamp(0, _tops.length - 1);
+      final to = (px.dx < -300
+              ? here + 1
+              : px.dx > 300
+                  ? here - 1
+                  : here)
+          .clamp(0, _tops.length - 1);
       final target = _offsetFor(to);
       _glide = null;
       _flingX = SpringSimulation(
@@ -414,7 +421,27 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       (e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus) &&
       e.buttons & (kPrimaryStylusButton | kSecondaryStylusButton) != 0;
 
-  void _onHover(PointerHoverEvent e) => _notePen(e);
+  void _onHover(PointerHoverEvent e) {
+    _notePen(e);
+    // A pen hovering just above the screen shows where its tip will land.
+    final show = _isStylus(e) && (c.tool == Tool.pen || c.tool == Tool.highlighter);
+    _hoverAt.value = show ? e.localPosition : null;
+  }
+
+  /// Where a hovering pen will touch down, in viewport coordinates.
+  final _hoverAt = ValueNotifier<Offset?>(null);
+
+  /// Pressure from the device's own range, 0..1; 0.5 for fingers and mice.
+  double _pressure(PointerEvent e) {
+    if (!_isStylus(e)) return 0.5;
+    final lo = e.pressureMin, hi = e.pressureMax;
+    final range = hi - lo;
+    final p = range > 0 ? (e.pressure - lo) / range : e.pressure;
+    return p.clamp(0.0, 1.0);
+  }
+
+  /// Points closer than about a third of a screen pixel add nothing.
+  double get _minStep => 0.35 / _scale;
 
   /// Converts a viewport point to (page index, point on that page).
   (int, Offset) _hit(Offset viewport) {
@@ -442,6 +469,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   }
 
   void _onDown(PointerDownEvent e) {
+    _hoverAt.value = null;
     _ticker.stop();
     _glide = null;
     _notePen(e);
@@ -483,9 +511,8 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     _downTime = DateTime.now();
 
     final link = c.tool == Tool.text ? null : c.linkAt(p);
-    final isEraser = e.kind == PointerDeviceKind.invertedStylus ||
-        (c.sideButtonErases && _barrelButton(e)) ||
-        c.tool == Tool.eraser;
+    final isEraser =
+        e.kind == PointerDeviceKind.invertedStylus || (c.sideButtonErases && _barrelButton(e)) || c.tool == Tool.eraser;
     if (link != null && !isEraser && c.tool != Tool.lasso) {
       _mode = _Mode.tap;
     } else if (c.tapToPlay && !isEraser) {
@@ -499,7 +526,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
         case Tool.pen:
         case Tool.highlighter:
           _mode = _Mode.draw;
-          c.beginStroke(p, e.pressure, guide: _rulerGuide(local));
+          c.beginStroke(p, _pressure(e), guide: _rulerGuide(local));
         case Tool.lasso:
           final box = c.selectionBounds;
           final handle = c.resizeHandle;
@@ -569,7 +596,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       final p = _onActivePage(local);
       switch (_mode) {
         case _Mode.draw:
-          c.extendStroke(p, e.pressure);
+          c.extendStroke(p, _pressure(e), minStep: _minStep);
         case _Mode.erase:
           _eraserAt = p;
           c.eraseAt(p);
@@ -703,7 +730,8 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   /// last finger of such a tap lifted.
   bool _tapGesture(PointerEvent e) {
     final at = _tapGestureAt;
-    final others = _touches.keys.where((k) => k != e.pointer).length + (_toolPointer != null && _toolPointer != e.pointer ? 1 : 0);
+    final others =
+        _touches.keys.where((k) => k != e.pointer).length + (_toolPointer != null && _toolPointer != e.pointer ? 1 : 0);
     if (at == null || others > 0 || e is! PointerUpEvent) {
       if (others == 0) _tapGestureAt = null;
       return false;
@@ -839,6 +867,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
             onPointerDown: _onDown,
             onPointerHover: _onHover,
             onPointerMove: _onMove,
+            onPointerPanZoomStart: (_) => _hoverAt.value = null,
             onPointerUp: _onUp,
             onPointerCancel: _onUp,
             onPointerSignal: _onSignal,
@@ -867,6 +896,31 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
             ),
           )),
           if (c.rulerOn && _rulerCenter != null) _buildRuler(),
+          ValueListenableBuilder<Offset?>(
+            valueListenable: _hoverAt,
+            builder: (context, at, _) {
+              if (at == null) return const SizedBox.shrink();
+              final hl = c.tool == Tool.highlighter;
+              final d = ((hl ? c.highlighterWidth : c.penWidth) * _scale).clamp(5.0, 60.0);
+              final ink = Color(hl ? c.highlighterColor : c.penColor);
+              return Positioned(
+                left: at.dx - d / 2,
+                top: at.dy - d / 2,
+                child: IgnorePointer(
+                  child: Container(
+                    key: const ValueKey('pen-hover'),
+                    width: d,
+                    height: d,
+                    decoration: BoxDecoration(
+                      shape: hl ? BoxShape.rectangle : BoxShape.circle,
+                      color: ink.withValues(alpha: hl ? 0.35 : 0.45),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.9), width: 1),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
           Positioned(
             top: widget.topInset + 8,
             left: 0,
@@ -1048,10 +1102,13 @@ class _PageView extends StatelessWidget {
             ),
           ),
         ),
-        if (page.answers != null && c.showAnswers)
+        if (c.answerFor(page) case final key?)
           Positioned.fill(
             child: IgnorePointer(
-              child: Image.file(File('$assetsDir/${page.answers}'), fit: BoxFit.fill, gaplessPlayback: true),
+              child: Opacity(
+                opacity: c.answersOpacity,
+                child: Image.file(File('$assetsDir/$key'), fit: BoxFit.fill, gaplessPlayback: true),
+              ),
             ),
           ),
         if (page.checked.isNotEmpty)
@@ -1064,19 +1121,19 @@ class _PageView extends StatelessWidget {
           Positioned.fill(
             child: IgnorePointer(
               child: RepaintBoundary(
-               child: CustomPaint(
-                painter: OverlayPainter(
-                  repaint: c.liveTick,
-                  live: c.liveStroke,
-                  lasso: c.lassoPath,
-                  selectionBox: c.lassoPath.isEmpty ? c.selectionBounds : null,
-                  eraserAt: eraserAt,
-                  liveTape: c.liveTape,
-                  laser: c.laser,
-                  zoomBox: showZoomBox ? c.zoomBox : null,
-                  highlight: c.highlight,
+                child: CustomPaint(
+                  painter: OverlayPainter(
+                    repaint: c.liveTick,
+                    live: c.liveStroke,
+                    lasso: c.lassoPath,
+                    selectionBox: c.lassoPath.isEmpty ? c.selectionBounds : null,
+                    eraserAt: eraserAt,
+                    liveTape: c.liveTape,
+                    laser: c.laser,
+                    zoomBox: showZoomBox ? c.zoomBox : null,
+                    highlight: c.highlight,
+                  ),
                 ),
-               ),
               ),
             ),
           ),

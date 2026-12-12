@@ -66,7 +66,7 @@ class FakeDrive {
   Map<String, dynamic> _multipart(http.Request r) {
     final boundary = r.headers['Content-Type']!.split('boundary=').last;
     final parts = latin1.decode(r.bodyBytes).split('--$boundary');
-    final meta = jsonDecode(parts[1].split('\r\n\r\n')[1].trim()) as Map<String, dynamic>;
+    final meta = jsonDecode(utf8.decode(latin1.encode(parts[1].split('\r\n\r\n')[1].trim()))) as Map<String, dynamic>;
     final content = parts[2].substring(parts[2].indexOf('\r\n\r\n') + 4);
     meta['content'] = latin1.encode(content.substring(0, content.length - 2));
     return meta;
@@ -93,7 +93,8 @@ class FakeDrive {
               if (e.value['description'] != null) 'description': e.value['description'],
             }
       ];
-      return http.Response(jsonEncode({'files': hits}), 200);
+      return http.Response.bytes(utf8.encode(jsonEncode({'files': hits})), 200,
+          headers: {'content-type': 'application/json; charset=utf-8'});
     }
     if (r.method == 'POST' && path == '/drive/v3/files') {
       final id = 'f${_n++}';
@@ -135,7 +136,20 @@ class FakeDrive {
     }
     if (r.method == 'PATCH' && rev != null) return http.Response('{}', 200);
     if (r.method == 'GET' && path.startsWith('/drive/v3/files/')) {
-      return http.Response.bytes(files[path.split('/').last]!['content'] as List<int>, 200);
+      final id = path.split('/').last;
+      if (r.url.queryParameters['alt'] != 'media') {
+        final f = files[id]!;
+        return http.Response(
+            jsonEncode({
+              'id': id,
+              'name': f['name'],
+              'appProperties': f['appProperties'] ?? {},
+              if (f['modifiedTime'] != null) 'modifiedTime': f['modifiedTime'],
+              if (f['description'] != null) 'description': f['description'],
+            }),
+            200);
+      }
+      return http.Response.bytes(files[id]!['content'] as List<int>, 200);
     }
     return http.Response('nope', 400);
   });

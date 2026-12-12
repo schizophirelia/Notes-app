@@ -59,7 +59,8 @@ void main() {
   test('requests use the current model, fallbacks and effort, and record the cost', () async {
     final t = FakeTransport([textReply('Mitochondria make ATP.')]);
     aiTransport = t;
-    c.page.strokes.add(Stroke(points: [const InkPoint(10, 10, .5), const InkPoint(90, 40, .5)], color: 0xFF111111, width: 3));
+    c.page.strokes
+        .add(Stroke(points: [const InkPoint(10, 10, .5), const InkPoint(90, 40, .5)], color: 0xFF111111, width: 3));
     c.selection = {c.page.strokes.first.id};
     final (text, cost) = await ai.ask(AskMode.explain);
     expect(text, 'Mitochondria make ATP.');
@@ -80,7 +81,8 @@ void main() {
     aiTransport = t;
     await AiBudget(store).setCap(1);
     await AiBudget(store).add(0.99);
-    c.page.strokes.add(Stroke(points: [const InkPoint(10, 10, .5), const InkPoint(90, 40, .5)], color: 0xFF111111, width: 3));
+    c.page.strokes
+        .add(Stroke(points: [const InkPoint(10, 10, .5), const InkPoint(90, 40, .5)], color: 0xFF111111, width: 3));
     c.selection = {c.page.strokes.first.id};
     await expectLater(ai.ask(AskMode.explain), throwsA(isA<AiError>()));
     expect(t.sent, isEmpty);
@@ -129,8 +131,18 @@ void main() {
     aiTransport = FakeTransport([
       textReply(jsonEncode({
         'questions': [
-          {'question': 'What makes ATP?', 'options': ['Nucleus', 'Mitochondria', 'Wall', 'Vacuole'], 'answer': 1, 'why': '…'},
-          {'question': 'Broken', 'options': ['a', 'b'], 'answer': 7, 'why': ''},
+          {
+            'question': 'What makes ATP?',
+            'options': ['Nucleus', 'Mitochondria', 'Wall', 'Vacuole'],
+            'answer': 1,
+            'why': '…'
+          },
+          {
+            'question': 'Broken',
+            'options': ['a', 'b'],
+            'answer': 7,
+            'why': ''
+          },
         ]
       })),
     ]);
@@ -169,7 +181,8 @@ void main() {
 
   test('handwriting to typed maths replaces the ink, and undo brings it back', () async {
     aiTransport = FakeTransport([textReply('x² + 3x − 4 = 0')]);
-    c.page.strokes.add(Stroke(points: [const InkPoint(100, 100, .5), const InkPoint(300, 140, .5)], color: 0xFF1E4FD8, width: 3));
+    c.page.strokes
+        .add(Stroke(points: [const InkPoint(100, 100, .5), const InkPoint(300, 140, .5)], color: 0xFF1E4FD8, width: 3));
     c.selection = {c.page.strokes.first.id};
     await ai.selectionToMath();
     expect(c.page.strokes, isEmpty);

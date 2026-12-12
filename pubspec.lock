@@ -386,6 +386,14 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
+  freezed_annotation:
+    dependency: transitive
+    description:
+      name: freezed_annotation
+      sha256: "7294967ff0a6d98638e7acb774aac3af2550777accd8149c90af5b014e6d44d8"
+      url: "https://pub.dev"
+    source: hosted
+    version: "3.1.0"
   fuchsia_remote_debug_protocol:
     dependency: transitive
     description: flutter
@@ -604,6 +612,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.0.0"
+  json_annotation:
+    dependency: transitive
+    description:
+      name: json_annotation
+      sha256: "2a743920d81b7910627f68ee2c9ac1fc0bfee32b9fc3403587d7c6791ca12f80"
+      url: "https://pub.dev"
+    source: hosted
+    version: "4.12.0"
   leak_tracker:
     dependency: transitive
     description:
@@ -1161,6 +1177,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "3.2.0"
+  whisper_kit:
+    dependency: "direct main"
+    description:
+      name: whisper_kit
+      sha256: "85d99b5122a99a577d8fcba288022dfdff97ae349924d9d842c16f00a5089886"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.3.1"
   win32:
     dependency: transitive
     description:

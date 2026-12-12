@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../audio/audio_controller.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
+import 'transcript_sheet.dart';
 
 /// Recording and playback controls, floating under the app bar.
 class AudioBar extends StatelessWidget {
@@ -70,7 +71,7 @@ class AudioBar extends StatelessWidget {
                 ),
               ),
               SizedBox(
-                width: 220,
+                width: 160,
                 child: Slider(
                   value: a.positionMs.clamp(0, dur.round()).toDouble(),
                   max: dur <= 0 ? 1 : dur,
@@ -80,14 +81,43 @@ class AudioBar extends StatelessWidget {
               Text('${formatMs(a.positionMs)} / ${formatMs(r.durationMs)}',
                   style: TextStyle(fontFeatures: [FontFeature.tabularFigures()], color: context.pal.muted)),
               const SizedBox(width: 8),
-              FilterChip(
-                avatar: Icon(AppIcons.headphones, size: 16),
-                label: const Text('Tap ink to play'),
-                selected: a.c.tapToPlay,
-                onSelected: (v) {
-                  a.c.tapToPlay = v;
+              ValueListenableBuilder(
+                valueListenable: TranscriptionJobs.status,
+                builder: (context, jobs, _) {
+                  final job = jobs[r.id];
+                  if (job != null) {
+                    final (stage, f) = job;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2.4, value: f)),
+                        const SizedBox(width: 8),
+                        Text(f == null ? '$stage…' : '$stage ${(f * 100).round()}%',
+                            style: TextStyle(color: context.pal.muted)),
+                      ]),
+                    );
+                  }
+                  return r.hasTranscript
+                      ? TextButton.icon(
+                          onPressed: () => showTranscript(context, a, r),
+                          icon: Icon(AppIcons.transcript, size: 18),
+                          label: const Text('Transcript'),
+                        )
+                      : TextButton.icon(
+                          onPressed: () => startTranscription(context, a, r),
+                          icon: Icon(AppIcons.transcript, size: 18),
+                          label: const Text('Transcribe'),
+                        );
+                },
+              ),
+              IconButton(
+                tooltip: 'Tap ink to play from when it was written',
+                isSelected: a.c.tapToPlay,
+                onPressed: () {
+                  a.c.tapToPlay = !a.c.tapToPlay;
                   a.c.changed(save: false);
                 },
+                icon: Icon(AppIcons.headphones, size: 20),
               ),
               IconButton(
                 tooltip: 'Delete this recording',

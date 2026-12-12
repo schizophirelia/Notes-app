@@ -48,8 +48,7 @@ class NotebookAi {
   /// Ink colour for text Claude adds, so it stands out from your own.
   static const claudeInk = 0xFF5B4FCF;
 
-  static const _system =
-      'You help a student inside their handwritten note-taking app on an Android tablet. '
+  static const _system = 'You help a student inside their handwritten note-taking app on an Android tablet. '
       'Answers are shown as plain text on the page: no Markdown, no LaTeX. Write maths with Unicode '
       '(x², √, ½, π, ≤, →, ∫, Σ) and a/b for fractions. Be concise and accurate.';
 
@@ -87,7 +86,8 @@ class NotebookAi {
 
   Future<(String, double)> ask(AskMode mode) async {
     final img = await selectionImage();
-    return claude.ask(system: _system, prompt: mode.prompt, images: [img], effort: mode == AskMode.solve ? 'medium' : 'low');
+    return claude.ask(
+        system: _system, prompt: mode.prompt, images: [img], effort: mode == AskMode.solve ? 'medium' : 'low');
   }
 
   /// Puts [text] on the page beside the selection (or below it), in Claude's colour.
@@ -96,8 +96,13 @@ class NotebookAi {
     final room = c.page.width - a.right - 30;
     final t = room > 260
         ? TextBlock(x: a.right + 16, y: a.top, width: room - 10, text: text, fontSize: fontSize, color: claudeInk)
-        : TextBlock(x: math.max(40, a.left), y: a.bottom + 12, width: math.min(c.page.width - 80, 700), text: text,
-            fontSize: fontSize, color: claudeInk);
+        : TextBlock(
+            x: math.max(40, a.left),
+            y: a.bottom + 12,
+            width: math.min(c.page.width - 80, 700),
+            text: text,
+            fontSize: fontSize,
+            color: claudeInk);
     c.checkpoint();
     c.page.texts.add(t);
     if (t.y + t.estHeight > c.page.height - 20) c.page.height = t.y + t.estHeight + 80;
@@ -131,7 +136,12 @@ class NotebookAi {
     final ids = ink.map((s) => s.id).toSet();
     c.page.strokes.removeWhere((s) => ids.contains(s.id));
     final t = TextBlock(
-        x: box.left, y: box.top, width: math.max(box.width + 60, 160), text: text, fontSize: size, color: ink.first.color);
+        x: box.left,
+        y: box.top,
+        width: math.max(box.width + 60, 160),
+        text: text,
+        fontSize: size,
+        color: ink.first.color);
     c.page.texts.add(t);
     c.selection = {t.id};
     c.changed();
@@ -229,7 +239,12 @@ class NotebookAi {
         final (q, a) = cards[i++];
         final half = cell.height / 2;
         p.texts
-          ..add(TextBlock(x: cell.left + 18, y: cell.top + 40, width: cell.width - 36, text: q, fontSize: _fit(q, cell.width, half - 48)))
+          ..add(TextBlock(
+              x: cell.left + 18,
+              y: cell.top + 40,
+              width: cell.width - 36,
+              text: q,
+              fontSize: _fit(q, cell.width, half - 48)))
           ..add(TextBlock(
               x: cell.left + 18,
               y: cell.top + half + 38,
@@ -341,7 +356,10 @@ class NotebookAi {
       'input_schema': {
         'type': 'object',
         'properties': {
-          'where': {'type': 'string', 'enum': ['here', 'bottom']},
+          'where': {
+            'type': 'string',
+            'enum': ['here', 'bottom']
+          },
           'height': {'type': 'number', 'description': 'page units; a line of writing is about 34'},
         },
         'required': ['where'],
@@ -463,7 +481,11 @@ class NotebookAi {
         'role': 'user',
         'content': [
           for (final u in uses)
-            {'type': 'tool_result', 'tool_use_id': u['id'], 'content': runTool(u['name'] as String, (u['input'] as Map).cast())},
+            {
+              'type': 'tool_result',
+              'tool_use_id': u['id'],
+              'content': runTool(u['name'] as String, (u['input'] as Map).cast())
+            },
         ],
       });
     }

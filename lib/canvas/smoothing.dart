@@ -16,12 +16,28 @@ List<InkPoint> smoothInk(List<InkPoint> pts, int level) {
   if (src.last != pts.last) src.add(pts.last);
   if (src.length < 5) return pts;
 
+  // Sharp turns (the point of a "v", the corner of a "z") stay sharp: the
+  // smoothing only evens out the gentle wobbles between them.
+  final corner = List<bool>.filled(src.length, false);
+  for (var i = 2; i < src.length - 2; i++) {
+    final a = src[i - 2], b = src[i], c = src[i + 2];
+    final ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+    final lu = math.sqrt(ux * ux + uy * uy), lv = math.sqrt(vx * vx + vy * vy);
+    if (lu == 0 || lv == 0) continue;
+    final cos = (ux * vx + uy * vy) / (lu * lv);
+    if (cos < 0.25) corner[i] = true; // turned by more than ~75°
+  }
+
   final radius = level == 1 ? 2 : 4;
   var out = src;
   for (var pass = 0; pass < level; pass++) {
     final n = out.length;
     final res = <InkPoint>[out.first];
     for (var i = 1; i < n - 1; i++) {
+      if (corner[i]) {
+        res.add(out[i]);
+        continue;
+      }
       final r = math.min(radius, math.min(i, n - 1 - i));
       var sx = 0.0, sy = 0.0, sp = 0.0, sw = 0.0;
       for (var k = -r; k <= r; k++) {

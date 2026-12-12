@@ -30,7 +30,10 @@ class WebLibrary {
   static Future<WebLibrary?> load(DriveApi api) async {
     final folder = await api.findFolder();
     if (folder == null) return null;
-    final files = {for (final f in await api.children(folder.id)) if (f.key != null) f.key!: f};
+    final files = {
+      for (final f in await api.children(folder.id))
+        if (f.key != null) f.key!: f
+    };
     final lib = files['library'];
     if (lib == null) return null;
     final j = jsonDecode(utf8.decode(await api.download(lib.id))) as Map<String, dynamic>;
@@ -188,7 +191,8 @@ class _WebHomeState extends State<WebHome> {
                           'Google account. Your notebooks appear here after the first sync.'
                       : (_error ?? ''),
                   actions: [
-                    FilledButton.icon(onPressed: _load, icon: Icon(AppIcons.syncNow, size: 18), label: const Text('Try again')),
+                    FilledButton.icon(
+                        onPressed: _load, icon: Icon(AppIcons.syncNow, size: 18), label: const Text('Try again')),
                     TextButton(onPressed: _signOut, child: const Text('Use another account')),
                   ],
                 ),
@@ -261,9 +265,11 @@ class _SignInPage extends StatelessWidget {
             const SizedBox(height: 20),
             Text('Notes', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
-            Text('Your notebooks from the tablet, on any computer. Sign in with the Google account you use for '
+            Text(
+                'Your notebooks from the tablet, on any computer. Sign in with the Google account you use for '
                 'Drive sync in the app.',
-                textAlign: TextAlign.center, style: TextStyle(color: p.muted, height: 1.45)),
+                textAlign: TextAlign.center,
+                style: TextStyle(color: p.muted, height: 1.45)),
             const SizedBox(height: 24),
             SizedBox(
               width: double.infinity,
@@ -292,7 +298,12 @@ class _SignInPage extends StatelessWidget {
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage(
-      {super.key, required this.lib, required this.onRefresh, required this.onSignOut, this.refreshing = false, this.error});
+      {super.key,
+      required this.lib,
+      required this.onRefresh,
+      required this.onSignOut,
+      this.refreshing = false,
+      this.error});
   final WebLibrary lib;
   final VoidCallback onRefresh;
   final VoidCallback onSignOut;
@@ -376,7 +387,8 @@ class _LibraryPageState extends State<LibraryPage> {
           selectedTileColor: Theme.of(context).colorScheme.primaryContainer,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           leading: Icon(icon, size: 20, color: color),
-          title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+          title: Text(label,
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
           trailing: Text('$count', style: TextStyle(color: p.faint, fontSize: 12)),
           onTap: () => setState(() => _folder = id),
         ),
@@ -389,7 +401,8 @@ class _LibraryPageState extends State<LibraryPage> {
       if (lib.folders.isNotEmpty)
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-          child: Text('FOLDERS', style: TextStyle(color: p.faint, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
+          child: Text('FOLDERS',
+              style: TextStyle(color: p.faint, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
         ),
       for (final (f, depth) in _tree)
         side(f.id, AppIcons.folder, f.name, lib.notebooks.where((m) => _within(f.id).contains(m.folderId)).length,
@@ -467,7 +480,9 @@ class _LibraryPageState extends State<LibraryPage> {
                           Padding(
                             padding: const EdgeInsets.only(right: 6),
                             child: ChoiceChip(
-                                label: Text(label), selected: _folder == id, onSelected: (_) => setState(() => _folder = id)),
+                                label: Text(label),
+                                selected: _folder == id,
+                                onSelected: (_) => setState(() => _folder = id)),
                           ),
                       ]),
                     ),
@@ -498,14 +513,18 @@ class _LibraryPageState extends State<LibraryPage> {
                       child: _Message(
                           icon: AppIcons.emptyShelf,
                           title: _query.isEmpty ? 'No notebooks here' : 'No matches',
-                          text: _query.isEmpty ? 'Notebooks in this folder show up after the next sync.' : 'Try another word.'))
+                          text: _query.isEmpty
+                              ? 'Notebooks in this folder show up after the next sync.'
+                              : 'Try another word.'))
                   : GridView.builder(
                       padding: const EdgeInsets.fromLTRB(28, 24, 28, 40),
                       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                           maxCrossAxisExtent: 190, mainAxisSpacing: 26, crossAxisSpacing: 26, childAspectRatio: 0.56),
                       itemCount: shown.length,
                       itemBuilder: (_, i) => _NotebookCard(
-                          meta: shown[i], lib: lib, folder: lib.folders.where((f) => f.id == shown[i].folderId).firstOrNull,
+                          meta: shown[i],
+                          lib: lib,
+                          folder: lib.folders.where((f) => f.id == shown[i].folderId).firstOrNull,
                           onTap: () => _open(shown[i])),
                     ),
             ),
@@ -553,19 +572,21 @@ class _NotebookCard extends StatelessWidget {
                   ),
                 ),
               if (meta.favorite)
-                Positioned(
-                    top: 8, right: 8, child: Icon(AppIcons.favorites, color: Colors.amber.shade300, size: 18)),
+                Positioned(top: 8, right: 8, child: Icon(AppIcons.favorites, color: Colors.amber.shade300, size: 18)),
             ]),
           ),
         ),
         const SizedBox(height: 10),
-        Text(meta.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
+        Text(meta.title,
+            maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 2),
         Text('${meta.pageCount} page${meta.pageCount == 1 ? '' : 's'} · ${_when(meta.updatedAt)}',
             maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: p.muted, fontSize: 12)),
         if (folder != null)
           Text(folder!.name,
-              maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Color(folder!.color), fontSize: 12)),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Color(folder!.color), fontSize: 12)),
       ]),
     );
   }
@@ -701,14 +722,17 @@ class _NotebookPageState extends State<NotebookPage> {
                               future: _image(page, scale),
                               builder: (_, s) => s.hasData
                                   ? RawImage(image: s.data, fit: BoxFit.fill, filterQuality: FilterQuality.medium)
-                                  : const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+                                  : const Center(
+                                      child: SizedBox(
+                                          width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
                             ),
                           ),
                         ),
                       ),
                       const SizedBox(height: 8),
                       Text(
-                          [if (page.title?.isNotEmpty ?? false) page.title!, 'Page ${i + 1} of ${pages.length}'].join(' · '),
+                          [if (page.title?.isNotEmpty ?? false) page.title!, 'Page ${i + 1} of ${pages.length}']
+                              .join(' · '),
                           style: TextStyle(color: p.muted, fontSize: 12)),
                     ]),
                   ),

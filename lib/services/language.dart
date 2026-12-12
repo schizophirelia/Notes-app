@@ -23,8 +23,8 @@ class MlKitTranslator implements Translator {
     }
   }
 
-  static mlkit.TranslateLanguage _lang(String code) =>
-      mlkit.TranslateLanguage.values.firstWhere((l) => l.bcpCode == code, orElse: () => mlkit.TranslateLanguage.english);
+  static mlkit.TranslateLanguage _lang(String code) => mlkit.TranslateLanguage.values
+      .firstWhere((l) => l.bcpCode == code, orElse: () => mlkit.TranslateLanguage.english);
 }
 
 /// Languages offered in the translate sheet (ML Kit codes).
@@ -72,18 +72,21 @@ Uri googleCalendarLink(
 
 /// Opens Google Calendar's "new event" screen filled in, ready to save.
 Future<bool> addToGoogleCalendar(
-        {required String title, required DateTime day, String details = '', int? startMinute, int lengthMinutes = 120}) =>
+        {required String title,
+        required DateTime day,
+        String details = '',
+        int? startMinute,
+        int lengthMinutes = 120}) =>
     launchUrl(
         googleCalendarLink(
             title: title, day: day, details: details, startMinute: startMinute, lengthMinutes: lengthMinutes),
         mode: LaunchMode.externalApplication);
-
 
 /// The Google Drive folder Claude puts PDFs in for this tablet.
 const kDriveInboxName = 'Notes Inbox';
 
 /// Opens that folder in the Drive app. Tap a PDF there, then
 /// "Open with" > Notes, and it lands in the Inbox folder here.
-Future<bool> openDriveInbox() => launchUrl(
-    Uri.https('drive.google.com', '/drive/folders/1bUg8LEdPD3LP-13z5R-6qy5_77zTTL8M'),
-    mode: LaunchMode.externalApplication);
+Future<bool> openDriveInbox() =>
+    launchUrl(Uri.https('drive.google.com', '/drive/folders/1bUg8LEdPD3LP-13z5R-6qy5_77zTTL8M'),
+        mode: LaunchMode.externalApplication);

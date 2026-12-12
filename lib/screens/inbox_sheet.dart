@@ -1,12 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data/local_store.dart';
+import '../models/models.dart' show NotebookMeta;
+import '../study/answer_keys.dart';
 import '../services/language.dart';
 import '../sync/drive_api.dart';
 import '../sync/drive_inbox.dart';
 import '../sync/google_auth.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
+import 'tool_panels.dart' show kAnswerKeyColor;
 
 /// How the app reaches Drive for PDFs from Claude; tests swap in fakes.
 DriveApi Function() inboxApi =
@@ -104,9 +107,72 @@ class _InboxDialogState extends State<_InboxDialog> {
     await widget.onImport(_inbox, pdf, open: true);
   }
 
+  /// Puts an answer key on a notebook you pick (or opens that notebook if
+  /// it is already attached).
+  Future<void> _attachKey(InboxPdf pdf) async {
+    if (!pdf.isNew) {
+      Navigator.of(context).pop();
+      await widget.onImport(_inbox, pdf, open: true);
+      return;
+    }
+    final metas = [
+      for (final m in await widget.store.listNotebooks())
+        if (m.deletedAt == null && !m.locked) m
+    ];
+    // Notebooks whose name matches the key come first.
+    final base = (DriveInbox.answerKeyFor(pdf.file.name) ?? '').toLowerCase();
+    int score(NotebookMeta m) => base.isNotEmpty && m.title.toLowerCase().contains(base) ? 0 : 1;
+    metas.sort((a, b) => score(a).compareTo(score(b)));
+    if (!mounted) return;
+    final target = await showDialog<NotebookMeta>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Attach "${pdf.title}" to…'),
+        contentPadding: const EdgeInsets.fromLTRB(12, 16, 12, 0),
+        content: SizedBox(
+          width: 420,
+          height: 380,
+          child: ListView(children: [
+            for (final m in metas)
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                leading: Icon(AppIcons.allNotebooks, color: Color(m.design.coverColor)),
+                title: Text(m.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text('${m.pageCount} page${m.pageCount == 1 ? '' : 's'}'
+                    '${m.answerKeys > 0 ? ' · ${m.answerKeys} answer key${m.answerKeys == 1 ? '' : 's'}' : ''}'),
+                onTap: () => Navigator.pop(ctx, m),
+              ),
+          ]),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel'))],
+      ),
+    );
+    if (target == null || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final nb = await widget.store.loadNotebook(target.id);
+      if (nb == null) return;
+      await AnswerKeys(widget.store).attachPdf(nb, await _inbox.downloadFile(pdf.file),
+          name: pdf.title, driveId: pdf.file.id, sourceModified: pdf.file.modified);
+      await widget.store.save(nb);
+      await _inbox.markImported(pdf, nb.id);
+      await _inbox.clearCache();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Attached "${pdf.title}" to "${nb.title}"')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Couldn\'t attach it ($e).')));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (mounted) await _load();
+  }
+
   Future<void> _importAll() async {
     setState(() => _busy = true);
-    for (final p in _pdfs.where((p) => p.isNew).toList().reversed) {
+    for (final p in _pdfs.where((p) => p.isNew && !p.isAnswerKey).toList().reversed) {
       if (!mounted) return;
       await widget.onImport(_inbox, p, open: false);
     }
@@ -118,7 +184,7 @@ class _InboxDialogState extends State<_InboxDialog> {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final waiting = _pdfs.where((p) => p.isNew).length;
+    final waiting = _pdfs.where((p) => p.isNew && !p.isAnswerKey).length;
     return Dialog(
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
@@ -246,7 +312,9 @@ class _InboxDialogState extends State<_InboxDialog> {
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
           itemCount: _pdfs.length,
           separatorBuilder: (_, __) => const SizedBox(height: 2),
-          itemBuilder: (context, i) => _PdfRow(pdf: _pdfs[i], busy: _busy, onOpen: () => _open(_pdfs[i])),
+          itemBuilder: (context, i) => _pdfs[i].isAnswerKey
+              ? _KeyRow(pdf: _pdfs[i], busy: _busy, onAttach: () => _attachKey(_pdfs[i]))
+              : _PdfRow(pdf: _pdfs[i], busy: _busy, onOpen: () => _open(_pdfs[i])),
         );
     }
   }
@@ -282,7 +350,6 @@ class _PdfRow extends StatelessWidget {
       _ago(pdf.file.modified),
       _size(pdf.file.size),
       if (where != null) '→ $where',
-      if (pdf.answers != null) 'with answer key',
     ].where((s) => s.isNotEmpty).join(' · ');
     return Material(
       color: pdf.isNew ? scheme.primaryContainer.withValues(alpha: 0.35) : Colors.transparent,
@@ -292,7 +359,14 @@ class _PdfRow extends StatelessWidget {
         leading: Icon(AppIcons.pdf, color: pdf.isNew ? scheme.primary : context.pal.muted),
         title: Text(pdf.title,
             maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text(pdf.isNew ? (details.isEmpty ? 'New' : 'New · $details') : 'Already in your notes'),
+        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Text(pdf.isNew ? (details.isEmpty ? 'New' : 'New · $details') : 'Already in your notes'),
+          if (pdf.answers != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: _KeyChip('+ answer key: ${DriveInbox.baseTitle(pdf.answers!.name)}'),
+            ),
+        ]),
         trailing: pdf.isNew
             ? FilledButton.tonal(onPressed: busy ? null : onOpen, child: const Text('Open'))
             : TextButton.icon(
@@ -300,6 +374,56 @@ class _PdfRow extends StatelessWidget {
                 icon: Icon(AppIcons.check, size: 16),
                 label: const Text('Open notebook')),
         onTap: busy ? null : onOpen,
+      ),
+    );
+  }
+}
+
+class _KeyChip extends StatelessWidget {
+  const _KeyChip(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration:
+            BoxDecoration(color: kAnswerKeyColor.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(20)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(AppIcons.answerKey, size: 13, color: kAnswerKeyColor),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: kAnswerKeyColor)),
+          ),
+        ]),
+      );
+}
+
+/// An answer key on Drive with no worksheet of the same name: attach it to
+/// any notebook.
+class _KeyRow extends StatelessWidget {
+  const _KeyRow({required this.pdf, required this.busy, required this.onAttach});
+  final InboxPdf pdf;
+  final bool busy;
+  final VoidCallback onAttach;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: pdf.isNew ? kAnswerKeyColor.withValues(alpha: 0.08) : Colors.transparent,
+      borderRadius: BorderRadius.circular(14),
+      child: ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        leading: Icon(AppIcons.answerKey, color: kAnswerKeyColor),
+        title: Text(pdf.title,
+            maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
+        subtitle: Text(pdf.isNew ? 'Answer key · not attached to a worksheet yet' : 'Answer key · attached'),
+        trailing: pdf.isNew
+            ? FilledButton.tonal(onPressed: busy ? null : onAttach, child: const Text('Attach to…'))
+            : TextButton(onPressed: busy ? null : onAttach, child: const Text('Open notebook')),
+        onTap: busy ? null : onAttach,
       ),
     );
   }

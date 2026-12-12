@@ -24,8 +24,8 @@ class InkPoint {
   Offset get offset => Offset(x, y);
 
   List<double> toJson() => [x, y, pressure];
-  factory InkPoint.fromJson(List<dynamic> j) => InkPoint(
-      (j[0] as num).toDouble(), (j[1] as num).toDouble(), (j[2] as num).toDouble());
+  factory InkPoint.fromJson(List<dynamic> j) =>
+      InkPoint((j[0] as num).toDouble(), (j[1] as num).toDouble(), (j[2] as num).toDouble());
 }
 
 class Stroke {
@@ -160,8 +160,22 @@ class TextBlock {
 }
 
 enum PaperStyle {
-  blank, lined, narrow, grid, dots, graph, cornell, music,
-  twoColumn, todo, daily, weekly, study, flashcards, storyboard, mindmap,
+  blank,
+  lined,
+  narrow,
+  grid,
+  dots,
+  graph,
+  cornell,
+  music,
+  twoColumn,
+  todo,
+  daily,
+  weekly,
+  study,
+  flashcards,
+  storyboard,
+  mindmap,
 }
 
 enum PaperGroup { paper, notes, planners, creative }
@@ -187,7 +201,11 @@ extension PaperStyleLabel on PaperStyle {
       };
 
   PaperGroup get group => switch (this) {
-        PaperStyle.blank || PaperStyle.lined || PaperStyle.narrow || PaperStyle.grid || PaperStyle.dots ||
+        PaperStyle.blank ||
+        PaperStyle.lined ||
+        PaperStyle.narrow ||
+        PaperStyle.grid ||
+        PaperStyle.dots ||
         PaperStyle.graph =>
           PaperGroup.paper,
         PaperStyle.cornell || PaperStyle.twoColumn || PaperStyle.study || PaperStyle.flashcards => PaperGroup.notes,
@@ -314,10 +332,14 @@ class NotebookMeta {
   /// Minutes studied per day ('2026-12-12' -> 35), for streaks and stats.
   Map<String, int> studyLog;
 
+  /// How many answer keys the notebook has, for the badge on its card.
+  int answerKeys;
+
   bool get locked => lockHash != null;
 
-  /// Summaries written before [studyLog] was added get rebuilt once.
-  static const version = 2;
+  /// Summaries written before [studyLog] and [answerKeys] were added get
+  /// rebuilt once.
+  static const version = 3;
 
   NotebookMeta({
     required this.id,
@@ -333,6 +355,7 @@ class NotebookMeta {
     this.lockHash,
     this.examDate,
     Map<String, int>? studyLog,
+    this.answerKeys = 0,
   })  : tags = tags ?? [],
         studyLog = studyLog ?? {};
 
@@ -347,6 +370,7 @@ class NotebookMeta {
         'favorite': favorite,
         'searchText': searchText,
         if (studyLog.isNotEmpty) 'studyLog': studyLog,
+        if (answerKeys > 0) 'answerKeys': answerKeys,
         'v': version,
       };
 
@@ -364,6 +388,7 @@ class NotebookMeta {
         lockHash: j['lockHash'] as String?,
         examDate: _dateFrom(j['examDate']),
         studyLog: {for (final e in (j['studyLog'] as Map<String, dynamic>? ?? {}).entries) e.key: e.value as int},
+        answerKeys: j['answerKeys'] as int? ?? 0,
       );
 }
 
@@ -455,8 +480,8 @@ class NotePage {
   List<InkLine> inkLines;
   String? inkKey;
 
-  /// The answer key for this page: a picture with a see-through background
-  /// laid over the page when answers are shown.
+  /// Answer-key picture from before keys became [AnswerKey]s. Only read,
+  /// so old notebooks move their key over; never written any more.
   String? answers;
 
   NotePage({
@@ -514,7 +539,6 @@ class NotePage {
         if (title != null) 'title': title,
         'inkLines': [for (final l in inkLines) l.toJson()],
         if (inkKey != null) 'inkKey': inkKey,
-        if (answers != null) 'answers': answers,
       };
 
   factory NotePage.fromJson(Map<String, dynamic> j) => NotePage(
@@ -536,7 +560,6 @@ class NotePage {
         inkKey: j['inkKey'] as String?,
         answers: j['answers'] as String?,
       );
-
 
   /// A copy with fresh ids (for "Duplicate page").
   NotePage duplicate() {
@@ -575,6 +598,14 @@ class Notebook {
   /// A whiteboard is one big page that grows as you write near its edges.
   bool whiteboard;
 
+  /// Answer keys attached to this worksheet. One is shown at a time.
+  List<AnswerKey> answerKeys;
+
+  /// The key the answers button shows; the first one when unset.
+  String? activeKey;
+
+  AnswerKey? get currentKey => answerKeys.where((k) => k.id == activeKey).firstOrNull ?? answerKeys.firstOrNull;
+
   Notebook({
     String? id,
     required this.title,
@@ -591,7 +622,10 @@ class Notebook {
     this.examDate,
     Map<String, int>? studyLog,
     this.whiteboard = false,
+    List<AnswerKey>? answerKeys,
+    this.activeKey,
   })  : id = id ?? newId(),
+        answerKeys = answerKeys ?? [],
         tags = tags ?? [],
         studyLog = studyLog ?? {},
         design = design ?? NotebookDesign(),
@@ -616,6 +650,7 @@ class Notebook {
         lockHash: lockHash,
         examDate: examDate,
         studyLog: Map.of(studyLog),
+        answerKeys: answerKeys.length,
       );
 
   Map<String, dynamic> toJson() => {
@@ -631,9 +666,28 @@ class Notebook {
         ..._extrasJson(tags, deletedAt, lockHash, examDate),
         if (studyLog.isNotEmpty) 'studyLog': studyLog,
         if (whiteboard) 'whiteboard': true,
+        if (answerKeys.isNotEmpty) 'answerKeys': [for (final k in answerKeys) k.toJson()],
+        if (activeKey != null) 'activeKey': activeKey,
       };
 
-  factory Notebook.fromJson(Map<String, dynamic> j) => Notebook(
+  factory Notebook.fromJson(Map<String, dynamic> j) {
+    final nb = Notebook._fromJson(j);
+    // Notebooks from before answer keys were modular kept one picture per
+    // page: gather those into a key of their own.
+    final old = {
+      for (final p in nb.pages)
+        if (p.answers != null) p.id: p.answers!
+    };
+    if (old.isNotEmpty && nb.answerKeys.isEmpty) {
+      nb.answerKeys.add(AnswerKey(name: 'Answer key', pages: old, addedAt: nb.updatedAt, updatedAt: nb.updatedAt));
+    }
+    for (final p in nb.pages) {
+      p.answers = null;
+    }
+    return nb;
+  }
+
+  factory Notebook._fromJson(Map<String, dynamic> j) => Notebook(
         id: j['id'] as String,
         title: j['title'] as String,
         folderId: j['folderId'] as String?,
@@ -652,6 +706,65 @@ class Notebook {
         examDate: _dateFrom(j['examDate']),
         studyLog: {for (final e in (j['studyLog'] as Map<String, dynamic>? ?? {}).entries) e.key: e.value as int},
         whiteboard: j['whiteboard'] as bool? ?? false,
+        answerKeys: [
+          for (final k in j['answerKeys'] as List? ?? const []) AnswerKey.fromJson(k as Map<String, dynamic>)
+        ],
+        activeKey: j['activeKey'] as String?,
+      );
+}
+
+/// An answer key laid over a worksheet: a see-through picture per page, so
+/// only the answers show on top of the questions. Keys can be attached,
+/// swapped for a newer version, renamed or removed at any time.
+class AnswerKey {
+  final String id;
+  String name;
+
+  /// Picture (asset file name) for each page, by page id.
+  Map<String, String> pages;
+
+  /// The Drive file it came from, so a newer version can replace it.
+  String? driveId;
+
+  /// The Drive file's modified time when it was brought in.
+  DateTime? sourceModified;
+
+  DateTime addedAt;
+  DateTime updatedAt;
+
+  AnswerKey({
+    String? id,
+    required this.name,
+    Map<String, String>? pages,
+    this.driveId,
+    this.sourceModified,
+    DateTime? addedAt,
+    DateTime? updatedAt,
+  })  : id = id ?? newId(),
+        pages = pages ?? {},
+        addedAt = addedAt ?? DateTime.now(),
+        updatedAt = updatedAt ?? addedAt ?? DateTime.now();
+
+  bool get fromDrive => driveId != null;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'pages': pages,
+        if (driveId != null) 'driveId': driveId,
+        if (sourceModified != null) 'sourceModified': sourceModified!.toUtc().toIso8601String(),
+        'addedAt': addedAt.toUtc().toIso8601String(),
+        'updatedAt': updatedAt.toUtc().toIso8601String(),
+      };
+
+  factory AnswerKey.fromJson(Map<String, dynamic> j) => AnswerKey(
+        id: j['id'] as String,
+        name: j['name'] as String? ?? 'Answer key',
+        pages: {for (final e in (j['pages'] as Map<String, dynamic>? ?? {}).entries) e.key: e.value as String},
+        driveId: j['driveId'] as String?,
+        sourceModified: _dateFrom(j['sourceModified']),
+        addedAt: _dateFrom(j['addedAt']),
+        updatedAt: _dateFrom(j['updatedAt']),
       );
 }
 
@@ -715,14 +828,22 @@ class Sticker {
   double x, y, size;
   int color;
 
-  Sticker({String? id, this.kind = 'emoji', required this.value, required this.x, required this.y, this.size = 90, this.color = 0xFFE53950})
+  Sticker(
+      {String? id,
+      this.kind = 'emoji',
+      required this.value,
+      required this.x,
+      required this.y,
+      this.size = 90,
+      this.color = 0xFFE53950})
       : id = id ?? newId();
 
   Rect get bounds => kind == 'label'
       ? Rect.fromLTWH(x, y, size * (0.62 * value.length + 1.1), size * 1.25)
       : Rect.fromLTWH(x, y, size, size);
 
-  Map<String, dynamic> toJson() => {'id': id, 'kind': kind, 'value': value, 'x': x, 'y': y, 'size': size, 'color': color};
+  Map<String, dynamic> toJson() =>
+      {'id': id, 'kind': kind, 'value': value, 'x': x, 'y': y, 'size': size, 'color': color};
   factory Sticker.fromJson(Map<String, dynamic> j) => Sticker(
         id: j['id'] as String,
         kind: j['kind'] as String? ?? 'emoji',
@@ -752,19 +873,54 @@ class Recording {
   int durationMs;
   String name;
 
-  Recording({String? id, required this.file, DateTime? createdAt, this.durationMs = 0, this.name = 'Recording'})
-      : id = id ?? newId(),
+  /// Text of the recording, made on the tablet (no internet needed once the
+  /// speech model is downloaded), one entry per spoken stretch.
+  List<TranscriptLine> transcript;
+  DateTime? transcribedAt;
+
+  bool get hasTranscript => transcript.isNotEmpty;
+  String get transcriptText => transcript.map((l) => l.text).join(' ');
+
+  Recording({
+    String? id,
+    required this.file,
+    DateTime? createdAt,
+    this.durationMs = 0,
+    this.name = 'Recording',
+    List<TranscriptLine>? transcript,
+    this.transcribedAt,
+  })  : id = id ?? newId(),
+        transcript = transcript ?? [],
         createdAt = createdAt ?? DateTime.now();
 
-  Map<String, dynamic> toJson() =>
-      {'id': id, 'file': file, 'createdAt': createdAt.toUtc().toIso8601String(), 'durationMs': durationMs, 'name': name};
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'file': file,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+        'durationMs': durationMs,
+        'name': name,
+        if (transcript.isNotEmpty) 'transcript': [for (final l in transcript) l.toJson()],
+        if (transcribedAt != null) 'transcribedAt': transcribedAt!.toUtc().toIso8601String(),
+      };
   factory Recording.fromJson(Map<String, dynamic> j) => Recording(
         id: j['id'] as String,
         file: j['file'] as String,
         createdAt: DateTime.tryParse(j['createdAt'] as String? ?? ''),
         durationMs: j['durationMs'] as int? ?? 0,
         name: j['name'] as String? ?? 'Recording',
+        transcript: [for (final l in j['transcript'] as List? ?? const []) TranscriptLine.fromJson(l as List)],
+        transcribedAt: _dateFrom(j['transcribedAt']),
       );
+}
+
+/// One stretch of speech in a transcript: when it starts and what was said.
+class TranscriptLine {
+  const TranscriptLine(this.ms, this.text);
+  final int ms;
+  final String text;
+
+  List<Object> toJson() => [ms, text];
+  factory TranscriptLine.fromJson(List<dynamic> j) => TranscriptLine((j[0] as num).toInt(), j[1] as String);
 }
 
 /// Spaced-repetition state of one flashcard (a simple SM-2 schedule).

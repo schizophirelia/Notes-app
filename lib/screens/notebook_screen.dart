@@ -408,6 +408,15 @@ class _NotebookScreenState extends State<NotebookScreen> {
         await _editDesign();
       case 'pageText':
         await _pageToText();
+      case 'answers':
+        await showDialog<void>(
+          context: context,
+          builder: (_) => Dialog(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 420), child: AnswerKeysPanel(c: c)),
+          ),
+        );
       case 'history':
         await c.flush();
         if (!mounted) return;
@@ -1017,7 +1026,7 @@ class _Toolbar extends StatelessWidget {
             ),
           ),
         ),
-      tool(Tool.pen, GlyphKind.pen, 'Pen', ink: Color(c.penColor)),
+      tool(Tool.pen, glyphForPen(c.penStyle), 'Pen', ink: Color(c.penColor)),
       tool(Tool.highlighter, GlyphKind.highlighter, 'Highlighter', ink: Color(c.highlighterColor)),
       tool(Tool.eraser, GlyphKind.eraser, 'Eraser'),
       tool(Tool.lasso, GlyphKind.lasso, 'Lasso select'),
@@ -1028,7 +1037,7 @@ class _Toolbar extends StatelessWidget {
         sep(),
         for (final p in c.presets)
           _ToolButton(
-            kind: p.highlighter ? GlyphKind.highlighter : GlyphKind.pen,
+            kind: p.highlighter ? GlyphKind.highlighter : glyphForPen(p.style),
             ink: Color(p.color),
             tip: 'Saved pen (hold to remove)',
             selected: c.currentPen == p && (c.tool == Tool.pen || c.tool == Tool.highlighter),
@@ -1100,14 +1109,7 @@ class _Toolbar extends StatelessWidget {
         action(AppIcons.rotate, 'Rotate 15°', () => c.formatText(rotateBy: 15)),
       ],
       sep(),
-      if (c.hasAnswers)
-        IconButton(
-          tooltip: c.showAnswers ? 'Hide the answers' : 'Show the answers',
-          isSelected: c.showAnswers,
-          visualDensity: VisualDensity.compact,
-          onPressed: c.toggleAnswers,
-          icon: Icon(c.showAnswers ? AppIcons.answerKey : AppIcons.apiKey, size: 20),
-        ),
+      if (c.hasAnswers) _AnswersButton(c: c),
       if (focus) ...[
         action(AppIcons.undo, 'Undo', c.canUndo ? c.undo : null),
         action(AppIcons.redo, 'Redo', c.canRedo ? c.redo : null),
@@ -1410,7 +1412,7 @@ class _ToolBall extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(5),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            btn(Tool.pen, GlyphKind.pen, 'Pen', ink: Color(c.penColor), panel: (_) => PenPanel(c: c)),
+            btn(Tool.pen, glyphForPen(c.penStyle), 'Pen', ink: Color(c.penColor), panel: (_) => PenPanel(c: c)),
             const SizedBox(height: 4),
             btn(Tool.highlighter, GlyphKind.highlighter, 'Highlighter',
                 ink: Color(c.highlighterColor), panel: (_) => HighlighterPanel(c: c)),
@@ -1619,6 +1621,8 @@ class _PageMenu extends StatelessWidget {
         _item('Study timer', AppIcons.timer, () => onMore('timer')),
         _item(audioOpen ? 'Hide audio' : 'Record audio', AppIcons.mic, () => onMore('audio')),
         _item('Turn this page\'s handwriting into text', AppIcons.typed, () => onMore('pageText')),
+        _item('Answer keys…', AppIcons.answerKey, () => onMore('answers'),
+            trailing: c.notebook.answerKeys.isEmpty ? null : Text('${c.notebook.answerKeys.length}')),
         if (!compact) _item('Focus: hide the top and bottom bars', AppIcons.focus, () => onMore('focus')),
         _item('Export or share PDF…', AppIcons.share, () => onMore('export')),
         _item('Version history…', AppIcons.history, () => onMore('history')),
@@ -1909,4 +1913,67 @@ class _ViewRectPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ViewRectPainter old) => old.r != r;
+}
+
+/// Shows or hides the answer key; hold it (or tap the little arrow) for
+/// all the keys on this worksheet.
+class _AnswersButton extends StatelessWidget {
+  const _AnswersButton({required this.c});
+  final NotebookController c;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = c.showAnswers;
+    final n = c.notebook.answerKeys.length;
+    return Builder(
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: Material(
+          color: on ? kAnswerKeyColor.withValues(alpha: 0.14) : Colors.transparent,
+          shape:
+              StadiumBorder(side: BorderSide(color: on ? kAnswerKeyColor.withValues(alpha: 0.5) : context.pal.border)),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Tooltip(
+              message: on ? 'Hide the answers' : 'Show the answers',
+              child: InkWell(
+                customBorder: const StadiumBorder(),
+                onTap: c.toggleAnswers,
+                onLongPress: () => showToolPanel(ctx, (_) => AnswerKeysPanel(c: c)),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 7, 4, 7),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(on ? AppIcons.answerKey : AppIcons.apiKey, size: 18, color: kAnswerKeyColor),
+                    const SizedBox(width: 5),
+                    Text(on ? 'Answers on' : 'Answers',
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: kAnswerKeyColor)),
+                    if (n > 1) ...[
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                            color: kAnswerKeyColor.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(8)),
+                        child: Text('$n',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: kAnswerKeyColor)),
+                      ),
+                    ],
+                  ]),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: 'Answer keys',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () => showToolPanel(ctx, (_) => AnswerKeysPanel(c: c)),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(2, 7, 8, 7),
+                  child: Icon(AppIcons.caretDown, size: 14, color: kAnswerKeyColor),
+                ),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
 }

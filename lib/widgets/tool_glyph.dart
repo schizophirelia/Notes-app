@@ -3,21 +3,32 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show Colors;
 
-/// Which drawing tool a [ToolGlyph] shows.
-enum GlyphKind { pen, highlighter, eraser, lasso, text, tape, laser }
+import '../models/models.dart' show StrokeTool;
 
-/// Small illustrated tool icons for the pen toolbar. Unlike a font icon,
-/// the pen nib and highlighter tip are drawn in the current ink colour, so
-/// the toolbar shows at a glance what you will write with.
+/// Which drawing tool a [ToolGlyph] shows.
+enum GlyphKind { pen, fountain, pencil, highlighter, eraser, lasso, text, tape, laser }
+
+/// The glyph for a pen style.
+GlyphKind glyphForPen(StrokeTool style) => switch (style) {
+      StrokeTool.fountain => GlyphKind.fountain,
+      StrokeTool.pencil => GlyphKind.pencil,
+      StrokeTool.highlighter => GlyphKind.highlighter,
+      _ => GlyphKind.pen,
+    };
+
+/// Small illustrated tool icons for the pen toolbar, drawn upright like
+/// pens standing in a tray. Unlike a font icon, the tip (and the body of
+/// coloured tools) is drawn in the current ink colour, so the toolbar shows
+/// at a glance what you will write with.
 class ToolGlyph extends StatelessWidget {
   const ToolGlyph(this.kind, {super.key, this.ink, this.line = const Color(0xFF3A4152), this.size = 26});
 
   final GlyphKind kind;
 
-  /// Ink colour for the pen nib or highlighter tip.
+  /// Ink colour for the pen tip, highlighter or tape.
   final Color? ink;
 
-  /// Colour for outlines and the line-drawn glyphs (lasso, text).
+  /// Colour for the line-drawn glyphs (lasso, text).
   final Color line;
   final double size;
 
@@ -34,8 +45,9 @@ class _GlyphPainter extends CustomPainter {
   final Color? ink;
   final Color line;
 
-  static const _metal = Color(0xFFD5DAE3);
-  static const _body = Color(0xFF2F3647);
+  static const _shell = Color(0xFFF4F6FA);
+  static const _dark = Color(0xFF2B3140);
+  static const _gold = Color(0xFFE2B95A);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -43,9 +55,21 @@ class _GlyphPainter extends CustomPainter {
     canvas.save();
     canvas.translate(size.width / 2, size.height / 2);
     canvas.scale(u);
+    // Upright tools are drawn a little wider than their 24-unit sketch so
+    // they read well at toolbar size.
+    final widen = switch (kind) {
+      GlyphKind.pen || GlyphKind.fountain || GlyphKind.pencil || GlyphKind.laser => 1.4,
+      GlyphKind.highlighter || GlyphKind.eraser => 1.2,
+      _ => 1.0,
+    };
+    canvas.scale(widen, 1);
     switch (kind) {
       case GlyphKind.pen:
-        _pen(canvas);
+        _ballpoint(canvas);
+      case GlyphKind.fountain:
+        _fountain(canvas);
+      case GlyphKind.pencil:
+        _pencil(canvas);
       case GlyphKind.highlighter:
         _highlighter(canvas);
       case GlyphKind.eraser:
@@ -63,96 +87,180 @@ class _GlyphPainter extends CustomPainter {
   }
 
   Paint _fill(Color c) => Paint()..color = c;
-  Paint get _outline => Paint()
+
+  /// A rounded, lit-from-the-left body: lighter edge, base, shaded edge.
+  Paint _cyl(Color c, double left, double right) => Paint()
+    ..shader = LinearGradient(colors: [
+      Color.lerp(c, Colors.white, 0.38)!,
+      c,
+      c,
+      Color.lerp(c, Colors.black, 0.24)!,
+    ], stops: const [
+      0,
+      0.38,
+      0.62,
+      1
+    ]).createShader(Rect.fromLTRB(left, -12, right, 12));
+
+  /// A soft edge so light parts still read on a light toolbar.
+  Paint get _edge => Paint()
     ..style = PaintingStyle.stroke
-    ..strokeWidth = 1.1
+    ..strokeWidth = 0.55
     ..strokeJoin = StrokeJoin.round
-    ..color = line;
+    ..color = const Color(0x2E10131A);
 
-  // A slim pen lying at 45°: white barrel, cap, grip band and nib tip in
-  // the ink colour, nib bottom-left.
-  void _pen(Canvas canvas) {
-    final color = ink ?? const Color(0xFF111111);
-    canvas.rotate(math.pi / 4);
-    final barrel = RRect.fromLTRBAndCorners(-2.8, -11.5, 2.8, 3.5,
-        topLeft: const Radius.circular(2.8), topRight: const Radius.circular(2.8));
-    final nib = Path()
-      ..moveTo(-2.8, 3.5)
-      ..lineTo(2.8, 3.5)
-      ..lineTo(0.35, 11.6)
-      ..lineTo(-0.35, 11.6)
-      ..close();
-    canvas.drawRRect(barrel, _fill(Colors.white));
-    canvas.save();
-    canvas.clipRRect(barrel);
-    canvas.drawRect(const Rect.fromLTRB(-2.8, -11.5, 2.8, -6.5), _fill(color)); // cap
-    canvas.drawRect(const Rect.fromLTRB(-2.8, 0.6, 2.8, 3.5), _fill(color)); // grip
-    canvas.restore();
-    canvas.drawRect(const Rect.fromLTRB(-1.6, -9.8, -0.7, -7.2), _fill(const Color(0x59FFFFFF)));
-    canvas.drawPath(nib, _fill(_metal));
+  Color get _ink => ink ?? const Color(0xFF1B1F2A);
+
+  Path _cone(double halfBase, double baseY, double halfTop, double topY) => Path()
+    ..moveTo(-halfBase, baseY)
+    ..lineTo(-halfTop, topY)
+    ..lineTo(halfTop, topY)
+    ..lineTo(halfBase, baseY)
+    ..close();
+
+  // Ballpoint: white barrel, ink-coloured grip, tapered cone and tip.
+  void _ballpoint(Canvas canvas) {
+    final body = RRect.fromLTRBAndCorners(-3.1, -2.4, 3.1, 12.5,
+        bottomLeft: const Radius.circular(1.4), bottomRight: const Radius.circular(1.4));
+    final cone = _cone(3.1, -2.4, 0.85, -9.4);
     final tip = Path()
-      ..moveTo(-1.55, 7.6)
-      ..lineTo(1.55, 7.6)
-      ..lineTo(0.35, 11.6)
-      ..lineTo(-0.35, 11.6)
+      ..moveTo(-0.85, -9.4)
+      ..lineTo(0, -11.8)
+      ..lineTo(0.85, -9.4)
       ..close();
-    canvas.drawPath(tip, _fill(color));
-    final all = Path()
-      ..addRRect(barrel)
-      ..addPath(nib, Offset.zero);
-    canvas.drawPath(all, _outline);
-    canvas.drawLine(const Offset(-2.8, -6.5), const Offset(2.8, -6.5), _outline);
+    canvas.drawRRect(body, _cyl(_shell, -3.1, 3.1));
+    canvas.drawPath(cone, _cyl(_shell, -3.1, 3.1));
+    canvas.drawRect(const Rect.fromLTRB(-3.1, -2.4, 3.1, 1.6), _cyl(_ink, -3.1, 3.1)); // grip
+    canvas.drawPath(tip, _fill(_ink));
+    canvas.drawRRect(RRect.fromLTRBR(1.1, 3.4, 2.0, 11.2, const Radius.circular(0.45)), _fill(const Color(0xFFC3C9D6)));
+    canvas.drawRect(const Rect.fromLTRB(-2.2, 2.6, -1.5, 12), _fill(const Color(0x99FFFFFF)));
+    canvas.drawPath(
+        Path()
+          ..addRRect(body)
+          ..addPath(cone, Offset.zero),
+        _edge);
   }
 
-  // A chunky marker with a slanted chisel tip, body in the highlight colour.
+  // Fountain pen: body in the ink colour, dark section and a gold nib.
+  void _fountain(Canvas canvas) {
+    final body = RRect.fromLTRBAndCorners(-3.3, 0.4, 3.3, 12.5,
+        bottomLeft: const Radius.circular(1.6), bottomRight: const Radius.circular(1.6));
+    canvas.drawRRect(body, _cyl(_ink, -3.3, 3.3));
+    canvas.drawRect(const Rect.fromLTRB(-3.3, 0.4, 3.3, 1.5), _cyl(_gold, -3.3, 3.3)); // ring
+    canvas.drawPath(_cone(2.9, 0.4, 2.4, -3.2), _cyl(_dark, -2.9, 2.9)); // section
+    final nib = Path()
+      ..moveTo(-2.4, -3.2)
+      ..cubicTo(-2.4, -6.2, -0.9, -8.6, 0, -11.8)
+      ..cubicTo(0.9, -8.6, 2.4, -6.2, 2.4, -3.2)
+      ..close();
+    canvas.drawPath(nib, _cyl(_gold, -2.4, 2.4));
+    final slit = Paint()
+      ..color = const Color(0xFF6B4E14)
+      ..strokeWidth = 0.45
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(const Offset(0, -11), const Offset(0, -6.6), slit);
+    canvas.drawCircle(const Offset(0, -6.1), 0.6, _fill(const Color(0xFF6B4E14)));
+    canvas.drawRect(const Rect.fromLTRB(-2.3, 3, -1.6, 12), _fill(const Color(0x40FFFFFF)));
+    canvas.drawPath(
+        Path()
+          ..addRRect(body)
+          ..addPath(nib, Offset.zero),
+        _edge);
+  }
+
+  // Pencil: hexagonal body in the ink colour, sharpened wood and lead.
+  void _pencil(Canvas canvas) {
+    final c = _ink;
+    final body = Rect.fromLTRB(-3.1, -2.2, 3.1, 12.5);
+    canvas.drawRect(
+        body,
+        Paint()
+          ..shader = LinearGradient(colors: [
+            Color.lerp(c, Colors.white, 0.35)!,
+            Color.lerp(c, Colors.white, 0.35)!,
+            c,
+            c,
+            Color.lerp(c, Colors.black, 0.25)!,
+            Color.lerp(c, Colors.black, 0.25)!,
+          ], stops: const [
+            0,
+            0.33,
+            0.33,
+            0.67,
+            0.67,
+            1
+          ]).createShader(body));
+    final wood = Path()
+      ..moveTo(-3.1, -2.2)
+      ..lineTo(-1.05, -8.6)
+      ..lineTo(1.05, -8.6)
+      ..lineTo(3.1, -2.2)
+      ..quadraticBezierTo(2.1, -3.2, 1.05, -2.2)
+      ..quadraticBezierTo(0, -3.2, -1.05, -2.2)
+      ..quadraticBezierTo(-2.1, -3.2, -3.1, -2.2)
+      ..close();
+    canvas.drawPath(wood, _cyl(const Color(0xFFF0CF98), -3.1, 3.1));
+    final lead = Path()
+      ..moveTo(-1.05, -8.6)
+      ..lineTo(0, -11.8)
+      ..lineTo(1.05, -8.6)
+      ..close();
+    canvas.drawPath(lead, _fill(Color.lerp(c, const Color(0xFF2B2B2B), 0.35)!));
+    canvas.drawPath(
+        Path()
+          ..addRect(body)
+          ..addPath(wood, Offset.zero),
+        _edge);
+  }
+
+  // Highlighter: wide body in the highlight colour, dark collar, chisel tip.
   void _highlighter(Canvas canvas) {
-    final color = Color((ink ?? const Color(0xFFFFEB3B)).toARGB32() | 0xFF000000);
-    canvas.rotate(math.pi / 4);
-    final body = RRect.fromLTRBAndCorners(-4.2, -11.5, 4.2, 2.5,
-        topLeft: const Radius.circular(2.2), topRight: const Radius.circular(2.2));
-    final collar = Path()
-      ..moveTo(-4.2, 2.5)
-      ..lineTo(4.2, 2.5)
-      ..lineTo(2.6, 6)
-      ..lineTo(-2.6, 6)
-      ..close();
+    final color = Color(_hl.toARGB32() | 0xFF000000);
+    final body = RRect.fromLTRBAndCorners(-4.5, -0.8, 4.5, 12.5,
+        topLeft: const Radius.circular(1.2), topRight: const Radius.circular(1.2));
+    canvas.drawRRect(body, _cyl(color, -4.5, 4.5));
+    canvas.drawPath(_cone(4.0, -0.8, 2.9, -4.6), _cyl(_dark, -4, 4));
     final chisel = Path()
-      ..moveTo(-2.6, 6)
-      ..lineTo(2.6, 6)
-      ..lineTo(2.6, 9)
-      ..lineTo(-2.6, 11.5)
+      ..moveTo(-2.9, -4.6)
+      ..lineTo(-2.9, -8.2)
+      ..lineTo(2.9, -11.6)
+      ..lineTo(2.9, -4.6)
       ..close();
-    canvas.drawRRect(body, _fill(color));
-    canvas.drawRect(const Rect.fromLTRB(-4.2, -11.5, 4.2, -7), _fill(_body));
-    canvas.drawRect(const Rect.fromLTRB(-2.8, -6, -1.6, 1.5), _fill(const Color(0x66FFFFFF)));
-    canvas.drawPath(collar, _fill(_body));
-    canvas.drawPath(chisel, _fill(color));
-    final all = Path()
-      ..addRRect(body)
-      ..addPath(collar, Offset.zero)
-      ..addPath(chisel, Offset.zero);
-    canvas.drawPath(all, _outline);
+    canvas.drawPath(chisel, _cyl(Color.lerp(color, Colors.white, 0.15)!, -2.9, 2.9));
+    canvas.drawRRect(
+        RRect.fromLTRBR(-3.0, 2.6, -1.7, 10.8, const Radius.circular(0.6)), _fill(const Color(0x59FFFFFF)));
+    canvas.drawPath(
+        Path()
+          ..addRRect(body)
+          ..addPath(chisel, Offset.zero),
+        _edge);
   }
 
-  // A two-tone block eraser with a paper sleeve.
+  Color get _hl => ink ?? const Color(0xFFFFE34D);
+
+  // Eraser: soft pink rubber with a blue sleeve.
   void _eraser(Canvas canvas) {
-    canvas.save();
-    canvas.rotate(math.pi / 4);
-    final block = RRect.fromLTRBR(-4.8, -10.5, 4.8, 8.5, const Radius.circular(2.4));
-    canvas.drawRRect(block, _fill(const Color(0xFFFF8FA6)));
-    canvas.drawRect(const Rect.fromLTRB(-4.8, -10.5, 4.8, 1.5), _fill(const Color(0xFF5B6CE0)));
+    final block = RRect.fromLTRBAndCorners(-4.6, -11, 4.6, 12.5,
+        topLeft: const Radius.circular(2.6), topRight: const Radius.circular(2.6));
     canvas.save();
     canvas.clipRRect(block);
-    canvas.drawRect(const Rect.fromLTRB(-4.8, -10.5, 4.8, -8.4), _fill(const Color(0xFFFF8FA6)));
+    canvas.drawRect(const Rect.fromLTRB(-4.6, -11, 4.6, -2), _cyl(const Color(0xFFFF9DB2), -4.6, 4.6));
+    canvas.drawRect(const Rect.fromLTRB(-4.6, -2, 4.6, 12.5), _cyl(const Color(0xFF5E6EEB), -4.6, 4.6));
+    canvas.drawRect(const Rect.fromLTRB(-4.6, 3.2, 4.6, 4.4), _fill(const Color(0xCCFFFFFF)));
+    canvas.drawRect(const Rect.fromLTRB(-3.2, -9, -2.3, -3.4), _fill(const Color(0x66FFFFFF)));
     canvas.restore();
-    canvas.drawRect(const Rect.fromLTRB(-3.4, -6.5, -2.2, 0), _fill(const Color(0x55FFFFFF)));
-    canvas.drawRRect(block, _outline);
-    canvas.restore();
-    // a few crumbs where it rubs
-    final crumbs = Paint()..color = line.withValues(alpha: 0.55);
-    canvas.drawCircle(const Offset(-9.6, 9.0), 0.85, crumbs);
-    canvas.drawCircle(const Offset(-7.4, 10.6), 0.7, crumbs);
-    canvas.drawCircle(const Offset(-10.6, 11.4), 0.55, crumbs);
+    canvas.drawRRect(block, _edge);
+  }
+
+  // Laser pointer: slim dark body, glowing red dot above the tip.
+  void _laser(Canvas canvas) {
+    canvas.drawCircle(const Offset(0, -9), 3.4, _fill(const Color(0x33FF2A40)));
+    canvas.drawCircle(const Offset(0, -9), 1.6, _fill(const Color(0xFFFF2A40)));
+    final body = RRect.fromLTRBAndCorners(-2.8, -4.8, 2.8, 12.5,
+        topLeft: const Radius.circular(2.8), topRight: const Radius.circular(2.8));
+    canvas.drawRRect(body, _cyl(_dark, -2.8, 2.8));
+    canvas.drawRRect(RRect.fromLTRBR(-1.1, 0.4, 1.1, 3.2, const Radius.circular(1.1)), _fill(const Color(0xFFFF2A40)));
+    canvas.drawRRect(body, _edge);
   }
 
   // A dashed lasso loop with a trailing rope ending in a dot.
@@ -222,7 +330,7 @@ class _GlyphPainter extends CustomPainter {
       canvas.drawLine(Offset(x, 4.5), Offset(x + 6, -4.5), st);
     }
     canvas.restore();
-    canvas.drawPath(strip, _outline);
+    canvas.drawPath(strip, _edge);
     canvas.restore();
     // an eye peeking: "tap to reveal"
     final eye = Paint()
@@ -236,24 +344,6 @@ class _GlyphPainter extends CustomPainter {
           ..quadraticBezierTo(6, 12.6, 1, 8.6),
         eye);
     canvas.drawCircle(const Offset(6, 8.6), 1.5, Paint()..color = line);
-  }
-
-  // A presenter's laser pointer with a glowing red dot.
-  void _laser(Canvas canvas) {
-    canvas.drawCircle(const Offset(-6.5, 6.5), 5.5, Paint()..color = const Color(0x40FF2A40));
-    canvas.drawCircle(const Offset(-6.5, 6.5), 2.6, Paint()..color = const Color(0xFFFF2A40));
-    canvas.save();
-    canvas.rotate(math.pi / 4);
-    final body = RRect.fromLTRBR(-2.6, -11.5, 2.6, 3, const Radius.circular(2.6));
-    canvas.drawRRect(body, _fill(_body));
-    canvas.drawRect(const Rect.fromLTRB(-1.2, -6, 1.2, -3.6), _fill(const Color(0xFFFF2A40)));
-    canvas.drawRRect(body, _outline);
-    canvas.restore();
-    final beam = Paint()
-      ..color = const Color(0x99FF2A40)
-      ..strokeWidth = 1.4
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(const Offset(-2.2, 2.2), const Offset(-4.6, 4.6), beam);
   }
 
   @override

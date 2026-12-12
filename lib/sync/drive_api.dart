@@ -18,6 +18,9 @@ const kInboxFolderId = '1bUg8LEdPD3LP-13z5R-6qy5_77zTTL8M';
 /// Name of the Drive folder that holds the synced notes.
 const kSyncFolderName = 'Notes sync';
 
+/// Where transcripts of recordings go, as Google Docs Claude can read.
+const kTranscriptsFolderName = 'Notes transcripts';
+
 /// Web OAuth client id from the Google Cloud project. Baked in at build time.
 const kGoogleClientId = String.fromEnvironment('GOOGLE_CLIENT_ID', defaultValue: _clientIdFile);
 
@@ -25,7 +28,8 @@ const kGoogleClientId = String.fromEnvironment('GOOGLE_CLIENT_ID', defaultValue:
 const _clientIdFile = '773363839376-pfp9grbh80nis6q6ifdkrons77u25iao.apps.googleusercontent.com';
 
 /// Address of the website that shows the synced notes.
-const kNotesWebUrl = String.fromEnvironment('NOTES_WEB_URL', defaultValue: 'https://schizophirelia.github.io/notes-web/');
+const kNotesWebUrl =
+    String.fromEnvironment('NOTES_WEB_URL', defaultValue: 'https://schizophirelia.github.io/notes-web/');
 
 class DriveError implements Exception {
   DriveError(this.message, {this.status});
@@ -114,6 +118,11 @@ class DriveApi {
     };
   }
 
+  /// One file's details (name, modified time, description).
+  Future<DriveFile> file(String id) async => DriveFile.fromJson(
+      jsonDecode((await _send('GET', Uri.parse('$_api/files/$id').replace(queryParameters: {'fields': _fields}))).body)
+          as Map<String, dynamic>);
+
   /// Lists files matching [q] (all pages).
   Future<List<DriveFile>> list(String q) async {
     final out = <DriveFile>[];
@@ -151,6 +160,24 @@ class DriveApi {
     return (jsonDecode(res.body) as Map)['id'] as String;
   }
 
+  /// The "Notes transcripts" folder, or null before the first transcript.
+  Future<DriveFile?> findTranscripts() async {
+    final found = await list("mimeType='application/vnd.google-apps.folder' and trashed=false and "
+        "appProperties has { key='notesApp' and value='transcripts' }");
+    return found.isEmpty ? null : found.first;
+  }
+
+  Future<String> createTranscripts() async {
+    final res = await _send('POST', Uri.parse('$_api/files?fields=id'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'name': kTranscriptsFolderName,
+          'mimeType': 'application/vnd.google-apps.folder',
+          'appProperties': {'notesApp': 'transcripts'},
+        }));
+    return (jsonDecode(res.body) as Map)['id'] as String;
+  }
+
   /// The "Notes Inbox" folder Claude puts PDFs in. Needs [kDriveReadScope].
   Future<String> findInbox() async {
     final found = await list("mimeType='application/vnd.google-apps.folder' and trashed=false and "
@@ -172,7 +199,8 @@ class DriveApi {
 
   /// Every PDF under [folderId], with the subfolder path it sits in
   /// (["Anatomy", "Practicals"]), up to [depth] folders deep.
-  Future<List<(DriveFile, List<String>)>> pdfsUnder(String folderId, {int depth = 3, List<String> path = const []}) async {
+  Future<List<(DriveFile, List<String>)>> pdfsUnder(String folderId,
+      {int depth = 3, List<String> path = const []}) async {
     final out = [for (final f in await pdfsIn(folderId)) (f, path)];
     if (depth > 0) {
       for (final sub in await foldersIn(folderId)) {
@@ -223,9 +251,11 @@ class DriveApi {
     required List<int> bytes,
     required String mime,
     Map<String, String> props = const {},
+    String? driveMime,
   }) async {
     const boundary = 'notes_sync_boundary_7f3a';
-    final meta = <String, dynamic>{'name': name, 'appProperties': props, 'mimeType': mime};
+    // [driveMime] asks Drive to convert, e.g. plain text into a Google Doc.
+    final meta = <String, dynamic>{'name': name, 'appProperties': props, 'mimeType': driveMime ?? mime};
     if (id == null) meta['parents'] = [parent];
     final body = BytesBuilder(copy: false)
       ..add(utf8.encode('--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'
@@ -240,8 +270,7 @@ class DriveApi {
     return (jsonDecode(res.body) as Map)['id'] as String;
   }
 
-  Future<Uint8List> download(String id) async =>
-      (await _send('GET', Uri.parse('$_api/files/$id?alt=media'))).bodyBytes;
+  Future<Uint8List> download(String id) async => (await _send('GET', Uri.parse('$_api/files/$id?alt=media'))).bodyBytes;
 
   /// Moves a file to the Drive trash (it can still be restored there).
   Future<void> trash(String id) => _send('PATCH', Uri.parse('$_api/files/$id?fields=id'),

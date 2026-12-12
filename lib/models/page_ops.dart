@@ -1,4 +1,3 @@
-
 import 'models.dart';
 
 /// Opens a gap of [height] at [atY]: everything below moves down and the
@@ -37,6 +36,6 @@ void insertSpace(NotePage page, double atY, double height) {
   for (final t in page.texts) {
     if (t.y >= atY) t.y += height;
   }
-  
+
   page.height += height;
 }

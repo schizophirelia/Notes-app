@@ -10,8 +10,22 @@ Future<int?> showColorPicker(BuildContext context, {required int initial, String
 }
 
 const _swatches = [
-  0xFF111111, 0xFF4A4F5C, 0xFF8D6E63, 0xFFD32F2F, 0xFFE91E63, 0xFFFF7043, 0xFFFFB300, 0xFFFDD835,
-  0xFF7CB342, 0xFF2E7D32, 0xFF00897B, 0xFF00ACC1, 0xFF1E88E5, 0xFF1E4FD8, 0xFF5E35B1, 0xFF8E24AA,
+  0xFF111111,
+  0xFF4A4F5C,
+  0xFF8D6E63,
+  0xFFD32F2F,
+  0xFFE91E63,
+  0xFFFF7043,
+  0xFFFFB300,
+  0xFFFDD835,
+  0xFF7CB342,
+  0xFF2E7D32,
+  0xFF00897B,
+  0xFF00ACC1,
+  0xFF1E88E5,
+  0xFF1E4FD8,
+  0xFF5E35B1,
+  0xFF8E24AA,
 ];
 
 class _ColorPickerDialog extends StatefulWidget {
@@ -51,9 +65,8 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           LayoutBuilder(builder: (context, box) {
             final w = box.maxWidth, h = 190.0;
-            void pick(Offset p) => _set(_hsv
-                .withSaturation((p.dx / w).clamp(0.0, 1.0))
-                .withValue(1 - (p.dy / h).clamp(0.0, 1.0)));
+            void pick(Offset p) =>
+                _set(_hsv.withSaturation((p.dx / w).clamp(0.0, 1.0)).withValue(1 - (p.dy / h).clamp(0.0, 1.0)));
             return GestureDetector(
               onPanDown: (d) => pick(d.localPosition),
               onPanUpdate: (d) => pick(d.localPosition),
@@ -113,7 +126,9 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
                   decoration: BoxDecoration(
                     color: Color(s),
                     shape: BoxShape.circle,
-                    border: Border.all(color: s == _value ? Theme.of(context).colorScheme.primary : Theme.of(context).dividerColor, width: s == _value ? 3 : 1),
+                    border: Border.all(
+                        color: s == _value ? Theme.of(context).colorScheme.primary : Theme.of(context).dividerColor,
+                        width: s == _value ? 3 : 1),
                   ),
                 ),
               ),
@@ -171,12 +186,13 @@ class _HuePainter extends CustomPainter {
     canvas.drawRRect(
         rr,
         Paint()
-          ..shader = LinearGradient(colors: [
-            for (var h = 0; h <= 360; h += 60) HSVColor.fromAHSV(1, h.toDouble() % 360, 1, 1).toColor()
-          ]).createShader(r));
+          ..shader = LinearGradient(
+                  colors: [for (var h = 0; h <= 360; h += 60) HSVColor.fromAHSV(1, h.toDouble() % 360, 1, 1).toColor()])
+              .createShader(r));
     final x = hue / 360 * size.width;
     canvas.drawCircle(Offset(x, size.height / 2), size.height / 2 + 1, Paint()..color = Colors.white);
-    canvas.drawCircle(Offset(x, size.height / 2), size.height / 2 - 3, Paint()..color = HSVColor.fromAHSV(1, hue, 1, 1).toColor());
+    canvas.drawCircle(
+        Offset(x, size.height / 2), size.height / 2 - 3, Paint()..color = HSVColor.fromAHSV(1, hue, 1, 1).toColor());
   }
 
   @override

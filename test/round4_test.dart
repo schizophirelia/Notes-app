@@ -220,8 +220,7 @@ void main() {
 
   testWidgets('answer keys stay hidden until you show them', (tester) async {
     final nb = Notebook(title: 'Sheet');
-    nb.pages.first.answers = 'key.png';
-    expect(NotePage.fromJson(nb.pages.first.toJson()).answers, 'key.png');
+    nb.answerKeys.add(AnswerKey(name: 'Key', pages: {nb.pages.first.id: 'key.png'}));
     final c = await open(tester, nb);
     expect(c.hasAnswers, isTrue);
     Finder overlay() => find.byWidgetPredicate(

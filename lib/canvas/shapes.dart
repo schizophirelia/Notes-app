@@ -34,9 +34,7 @@ List<Offset>? recognizeShape(List<Offset> pts) {
   final c = bounds.center;
   final rx = bounds.width / 2, ry = bounds.height / 2;
   if (rx > 8 && ry > 8) {
-    final radii = [
-      for (final p in pts) math.sqrt(math.pow((p.dx - c.dx) / rx, 2) + math.pow((p.dy - c.dy) / ry, 2))
-    ];
+    final radii = [for (final p in pts) math.sqrt(math.pow((p.dx - c.dx) / rx, 2) + math.pow((p.dy - c.dy) / ry, 2))];
     final mean = radii.reduce((a, b) => a + b) / radii.length;
     final sd = math.sqrt(radii.map((r) => (r - mean) * (r - mean)).reduce((a, b) => a + b) / radii.length);
     if (sd < 0.09 && mean > 0.75) {

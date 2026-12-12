@@ -7,8 +7,12 @@ import 'drive_api.dart';
 
 /// A PDF in the "Notes Inbox" Drive folder.
 class InboxPdf {
-  InboxPdf(this.file, {this.notebookId, this.path = const [], this.answers});
+  InboxPdf(this.file, {this.notebookId, this.path = const [], this.answers, this.isAnswerKey = false});
   final DriveFile file;
+
+  /// An answer key with no worksheet of the same name next to it: it isn't
+  /// made into a notebook, you attach it to one instead.
+  final bool isAnswerKey;
 
   /// Where it belongs in the app: the Drive subfolders it sits in under
   /// "Notes Inbox" (or a "folder: A/B" line in its Drive description).
@@ -98,7 +102,8 @@ class DriveInbox {
           InboxPdf(f,
               notebookId: live.contains(imported[f.id]) ? imported[f.id] as String : null,
               path: folderFromDescription(f.description) ?? path,
-              answers: keys[f.id]),
+              answers: keys[f.id],
+              isAnswerKey: answerKeyFor(f.name) != null),
     ];
     waiting.value = out.where((p) => p.isNew).length;
     return out;
@@ -132,6 +137,24 @@ class DriveInbox {
     return null;
   }
 
+  /// Every PDF in the Inbox and its subfolders, newest first (answer keys
+  /// included), for attaching one to a notebook by hand.
+  Future<List<DriveFile>> allPdfs() async {
+    final files = [for (final (f, _) in await api.pdfsUnder(await api.findInbox())) f];
+    files.sort((a, b) => (b.modified ?? DateTime(0)).compareTo(a.modified ?? DateTime(0)));
+    return files;
+  }
+
+  /// Downloads any Drive PDF to a temporary file and returns its path.
+  Future<String> downloadFile(DriveFile file) async {
+    final bytes = await api.download(file.id);
+    final dir = Directory('${store.base.path}/inbox_cache');
+    await dir.create(recursive: true);
+    final f = File('${dir.path}/${file.id}.pdf');
+    await f.writeAsBytes(bytes, flush: true);
+    return f.path;
+  }
+
   /// Downloads [pdf] (or its answer key) to a temporary file and returns its path.
   Future<String> download(InboxPdf pdf, {bool answers = false}) async {
     final file = answers ? pdf.answers! : pdf.file;
@@ -151,6 +174,17 @@ class DriveInbox {
     s['imported'] = imported;
     await _save(store, s);
     if (waiting.value > 0) waiting.value--;
+  }
+
+  /// Answer keys from Drive the person took off a notebook: they are not
+  /// put back by themselves.
+  static Future<Set<String>> removedKeys(LocalStore store) async =>
+      {for (final id in (await _state(store))['keysRemoved'] as List? ?? const []) id as String};
+
+  static Future<void> forgetKey(LocalStore store, String driveId) async {
+    final s = await _state(store);
+    s['keysRemoved'] = {...await removedKeys(store), driveId}.toList();
+    await _save(store, s);
   }
 
   /// Deletes downloaded copies once they've been turned into pages.

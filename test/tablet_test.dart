@@ -160,7 +160,10 @@ void main() {
 
   test('finished ink only repaints when something changed', () {
     final strokes = [
-      Stroke(points: [const InkPoint(0, 0, .5), const InkPoint(10, 10, .5), const InkPoint(20, 5, .5)], color: 0xFF111111, width: 3),
+      Stroke(
+          points: [const InkPoint(0, 0, .5), const InkPoint(10, 10, .5), const InkPoint(20, 5, .5)],
+          color: 0xFF111111,
+          width: 3),
     ];
     final a = InkPainter(strokes: strokes, selection: const {}, version: 4);
     expect(a.shouldRepaint(InkPainter(strokes: strokes, selection: const {}, version: 4)), isFalse);

@@ -5,7 +5,8 @@ import 'package:study_app/models/page_ops.dart';
 void main() {
   test('notebook round-trips through JSON', () {
     final nb = Notebook(title: 'Bio');
-    nb.pages.first.strokes.add(Stroke(points: const [InkPoint(1, 2, 0.5), InkPoint(3, 4, 1)], color: 0xFF000000, width: 3));
+    nb.pages.first.strokes
+        .add(Stroke(points: const [InkPoint(1, 2, 0.5), InkPoint(3, 4, 1)], color: 0xFF000000, width: 3));
     nb.pages.first.texts.add(TextBlock(x: 10, y: 20, text: 'hello'));
     final back = Notebook.fromJson(nb.toJson());
     expect(back.title, 'Bio');
