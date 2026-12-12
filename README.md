@@ -42,7 +42,7 @@ A tablet-first note-taking app in Flutter (Android first; iOS builds on a Mac).
 **Look**
 - Light, dark or automatic (follows the tablet) appearance, switched at the bottom of the library sidebar. Pages keep their paper colour in dark mode.
 - Plus Jakarta Sans typeface (SIL OFL, bundled in assets/fonts/jakarta), soft shadows, and gentle motion: cards fade in, tiles press down, screens cross-fade.
-- One icon set across the app (Phosphor Icons, MIT, bundled in assets/fonts/phosphor).
+- One icon set across the app (Material Symbols Rounded, Apache 2.0, in assets/fonts/symbols; rebuild with tool/icons/build_icons.py after editing tool/icons/icons.txt).
 - Drawn pen-tool icons: the pen nib and highlighter tip show the colour you are using.
 - App icon: a notebook and pen. Regenerate every size with `python3 tool/make_icon.py .` (needs Pillow).
 

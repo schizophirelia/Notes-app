@@ -188,6 +188,9 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   Offset _toDoc(Offset viewport) => (viewport - _offset) / _scale;
 
+  /// How far out you can zoom: well past the page, so it floats on the desk.
+  double get _minScale => _fitScale * 0.3;
+
   void _fit({int? toPage}) {
     if (_viewport.isEmpty) return;
     _scale = _fitScale;
@@ -197,16 +200,29 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   void _clamp() {
     final contentH = _docHeight * _scale;
-    final minY = math.min(widget.topInset, _viewport.height - contentH - widget.bottomInset);
     final contentW = _docWidth * _scale;
-    final double minX, maxX;
+    final roomH = _viewport.height - widget.topInset - widget.bottomInset;
+    // Zoomed out past the page, it can be moved around freely, as long as
+    // its middle stays on screen.
+    final loose = _scale < _fitScale * 0.995;
+    final double minX, maxX, minY, maxY;
     if (contentW <= _viewport.width) {
-      minX = maxX = (_viewport.width - contentW) / 2;
+      final centred = (_viewport.width - contentW) / 2;
+      minX = loose ? -contentW / 2 : centred;
+      maxX = loose ? _viewport.width - contentW / 2 : centred;
     } else {
       minX = _viewport.width - contentW - 24;
       maxX = 24;
     }
-    _offset = Offset(_offset.dx.clamp(minX, maxX), _offset.dy.clamp(minY, widget.topInset));
+    if (loose && contentH <= roomH) {
+      minY = widget.topInset - contentH / 2;
+      maxY = _viewport.height - widget.bottomInset - contentH / 2;
+    } else {
+      final slack = loose ? roomH * 0.3 : 0.0;
+      minY = math.min(widget.topInset, _viewport.height - contentH - widget.bottomInset) - slack;
+      maxY = widget.topInset + slack;
+    }
+    _offset = Offset(_offset.dx.clamp(minX, maxX), _offset.dy.clamp(minY, maxY));
     final mid = _pageAt(_toDoc(Offset(_viewport.width / 2, _viewport.height / 3)));
     if (mid != _visiblePage) {
       _visiblePage = mid;
@@ -263,11 +279,10 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       ..start();
   }
 
-  /// After a pinch: zoomed out past "fit" springs back to it, around the
+  /// After a pinch: zoomed past the limits springs back to them, around the
   /// same spot.
   void _settleZoom(Offset focal) {
-    final fit = _fitScale;
-    final target = _scale.clamp(fit, 8.0);
+    final target = _scale.clamp(_minScale, 8.0);
     if ((target - _scale).abs() < 0.001) return;
     final docPt = _toDoc(focal);
     final from = (_scale, _offset);
@@ -594,11 +609,11 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     final c0 = (a0 + b0) / 2, c1 = (a1 + b1) / 2;
     final d0 = (a0 - b0).distance, d1 = (a1 - b1).distance;
     // Past the limits the pinch gets stiffer instead of stopping dead.
-    final fit = _fitScale, lo = fit * 0.6, hi = 8.0;
+    final lo = _minScale, hi = 8.0;
     var newScale = d0 > 0 ? _scale * d1 / d0 : _scale;
     if (newScale < lo) newScale = lo - (lo - newScale) * 0.25;
     if (newScale > hi) newScale = hi + (newScale - hi) * 0.25;
-    newScale = newScale.clamp(fit * 0.4, 10.0);
+    newScale = newScale.clamp(lo * 0.7, 10.0);
     final docPt = _toDoc(c0);
     _scale = newScale;
     _offset = c1 - docPt * _scale;
@@ -750,7 +765,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   void _zoomAround(Offset focal, double factor) {
     final docPt = _toDoc(focal);
-    _scale = (_scale * factor).clamp(_fitScale * 0.98, 8.0);
+    _scale = (_scale * factor).clamp(_minScale, 8.0);
     _offset = focal - docPt * _scale;
     _showZoom();
     _moved();

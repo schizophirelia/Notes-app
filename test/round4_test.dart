@@ -104,7 +104,7 @@ void main() {
     expect(find.text('New page'), findsOneWidget);
   });
 
-  testWidgets('pinching out too far springs back to fit, and zoom in holds', (tester) async {
+  testWidgets('you can zoom out past the page; too far springs back, and zoom in holds', (tester) async {
     final nb = Notebook(title: 'Zoom');
     await open(tester, nb);
     final page = find.byKey(ValueKey(nb.pages.first.id));
@@ -125,9 +125,23 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await pinch(300, 120); // zoom out
-    expect(tester.getRect(page).width, closeTo(fitWidth, 2));
-    await pinch(120, 300); // zoom in
+    await pinch(300, 150); // zoom out past the page: it stays small
+    expect(tester.getRect(page).width, closeTo(fitWidth * 0.5, 4));
+    // Zoomed out, the page can be dragged off-centre.
+    final before = tester.getRect(page).center;
+    final g = await tester.startGesture(mid, kind: PointerDeviceKind.touch, pointer: 43);
+    for (var i = 1; i <= 6; i++) {
+      await g.moveTo(mid + Offset(i * 20.0, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(page).center.dx, greaterThan(before.dx + 60));
+
+    await pinch(300, 30); // much too far: springs back to the limit
+    expect(tester.getRect(page).width, closeTo(fitWidth * 0.3, 4));
+    await pinch(60, 300); // zoom in
+    await pinch(60, 300);
     expect(tester.getRect(page).width, greaterThan(fitWidth * 2));
   });
 

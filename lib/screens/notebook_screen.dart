@@ -550,6 +550,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
                         isSelected: _sidebar,
                         onPressed: () => setState(() => _sidebar = !_sidebar),
                         icon: Icon(AppIcons.sidebar),
+                        selectedIcon: Icon(AppIcons.filled(AppIcons.sidebar)),
                       ),
                       const SizedBox(width: 4),
                       Expanded(

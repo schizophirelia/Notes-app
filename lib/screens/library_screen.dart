@@ -1227,7 +1227,8 @@ class _Sidebar extends StatelessWidget {
               child: Padding(
                 padding: EdgeInsets.fromLTRB(14 + indent, 10, 12, 10),
                 child: Row(children: [
-                  Icon(icon, size: 20, color: color ?? (selected ? scheme.primary : context.pal.body)),
+                  Icon(selected ? AppIcons.filled(icon) : icon,
+                      size: 20, color: color ?? (selected ? scheme.primary : context.pal.body)),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(label,

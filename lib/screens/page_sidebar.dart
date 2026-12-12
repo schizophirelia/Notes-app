@@ -133,12 +133,18 @@ class _PageSidebarState extends State<PageSidebar> {
           ),
         );
       case SidebarTab.bookmarks:
-        final marked = [for (final (i, p) in pages.indexed) if (p.bookmarked) i];
+        final marked = [
+          for (final (i, p) in pages.indexed)
+            if (p.bookmarked) i
+        ];
         body = marked.isEmpty
             ? const _Empty('No bookmarks yet. Use a page\'s ⋯ menu to bookmark it.')
             : ListView(children: [for (final i in marked) _thumb(i)]);
       case SidebarTab.outline:
-        final titled = [for (final (i, p) in pages.indexed) if (p.title != null) i];
+        final titled = [
+          for (final (i, p) in pages.indexed)
+            if (p.title != null) i
+        ];
         body = titled.isEmpty
             ? const _Empty('Give pages a title (⋯ menu > Add to outline) to build a table of contents.')
             : ListView(children: [
@@ -163,7 +169,8 @@ class _PageSidebarState extends State<PageSidebar> {
             child: TextField(
               controller: _query,
               autofocus: true,
-              decoration: InputDecoration(prefixIcon: Icon(AppIcons.search, size: 18), hintText: 'Search this notebook', isDense: true),
+              decoration: InputDecoration(
+                  prefixIcon: Icon(AppIcons.search, size: 18), hintText: 'Search this notebook', isDense: true),
               onChanged: (_) => setState(() {}),
             ),
           ),

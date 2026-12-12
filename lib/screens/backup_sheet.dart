@@ -15,7 +15,8 @@ Future<void> showBackupSheet(BuildContext context, LocalStore store) {
     showDialog<void>(
       context: ctx,
       barrierDismissible: false,
-      builder: (_) => const AlertDialog(content: Row(children: [CircularProgressIndicator(), SizedBox(width: 20), Text('Working…')])),
+      builder: (_) => const AlertDialog(
+          content: Row(children: [CircularProgressIndicator(), SizedBox(width: 20), Text('Working…')])),
     );
     try {
       await job();
@@ -69,7 +70,8 @@ Future<void> showBackupSheet(BuildContext context, LocalStore store) {
             await run(ctx, () async {
               final n = await backup.restore(await f.readAsBytes());
               if (ctx.mounted) {
-                ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('Restored $n notebook${n == 1 ? '' : 's'}.')));
+                ScaffoldMessenger.of(ctx)
+                    .showSnackBar(SnackBar(content: Text('Restored $n notebook${n == 1 ? '' : 's'}.')));
               }
             });
           },

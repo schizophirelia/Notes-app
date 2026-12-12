@@ -54,8 +54,11 @@ Future<void> showExportDialog(BuildContext context, NotebookController c) async 
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           OutlinedButton.icon(
-              onPressed: () => Navigator.pop(ctx, 'save'), icon: Icon(AppIcons.backup), label: const Text('Save to Drive or files')),
-          FilledButton.icon(onPressed: () => Navigator.pop(ctx, 'share'), icon: Icon(AppIcons.share), label: const Text('Share')),
+              onPressed: () => Navigator.pop(ctx, 'save'),
+              icon: Icon(AppIcons.backup),
+              label: const Text('Save to Drive or files')),
+          FilledButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'share'), icon: Icon(AppIcons.share), label: const Text('Share')),
         ],
       ),
     ),
@@ -259,7 +262,8 @@ Future<Sticker?> pickSticker(BuildContext context) {
             InkWell(
               borderRadius: BorderRadius.circular(12),
               onTap: () => Navigator.pop(ctx, Sticker(value: e, x: 0, y: 0)),
-              child: SizedBox(width: 52, height: 52, child: Center(child: Text(e, style: const TextStyle(fontSize: 32)))),
+              child:
+                  SizedBox(width: 52, height: 52, child: Center(child: Text(e, style: const TextStyle(fontSize: 32)))),
             ),
         ]),
         const SizedBox(height: 16),
@@ -315,12 +319,16 @@ Future<NotePage?> pickTemplatePage(BuildContext context, LocalStore store, Strin
                       Container(
                         width: 120,
                         height: 120 * t.height / t.width,
-                        decoration: BoxDecoration(border: Border.all(color: context.pal.border), borderRadius: BorderRadius.circular(6)),
+                        decoration: BoxDecoration(
+                            border: Border.all(color: context.pal.border), borderRadius: BorderRadius.circular(6)),
                         clipBehavior: Clip.antiAlias,
                         child: Image.file(File(templates.fileOf(t).path), fit: BoxFit.cover, cacheWidth: 300),
                       ),
                       const SizedBox(height: 6),
-                      SizedBox(width: 120, child: Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center)),
+                      SizedBox(
+                          width: 120,
+                          child:
+                              Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center)),
                     ]),
                   ),
                 InkWell(
@@ -357,7 +365,6 @@ Future<NotePage?> pickTemplatePage(BuildContext context, LocalStore store, Strin
     }),
   );
 }
-
 
 /// Lets tests swap the on-device translator.
 Translator Function() translatorFactory = MlKitTranslator.new;

@@ -54,11 +54,11 @@ Future<void> loadFonts() async {
   }
   await jakarta.load();
   for (final (family, file) in [
-    ('PhosphorRegular', 'Phosphor.ttf'),
-    ('PhosphorBold', 'Phosphor-Bold.ttf'),
-    ('PhosphorFill', 'Phosphor-Fill.ttf'),
+    ('SymbolsRounded', 'Symbols-Rounded.ttf'),
+    ('SymbolsRoundedBold', 'Symbols-Rounded-Bold.ttf'),
+    ('SymbolsRoundedFill', 'Symbols-Rounded-Fill.ttf'),
   ]) {
-    final bytes = File('assets/fonts/phosphor/$file').readAsBytesSync();
+    final bytes = File('assets/fonts/symbols/$file').readAsBytesSync();
     await (FontLoader(family)..addFont(Future.value(ByteData.sublistView(bytes)))).load();
   }
 }

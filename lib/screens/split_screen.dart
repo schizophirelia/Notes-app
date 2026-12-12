@@ -54,7 +54,8 @@ class _SplitScreenState extends State<SplitScreen> {
                     child: Container(
                       width: 5,
                       height: 56,
-                      decoration: BoxDecoration(color: context.pal.strongBorder, borderRadius: BorderRadius.circular(3)),
+                      decoration:
+                          BoxDecoration(color: context.pal.strongBorder, borderRadius: BorderRadius.circular(3)),
                     ),
                   ),
                 ),

@@ -136,19 +136,19 @@ class _SyncSettingsState extends State<_SyncSettings> {
         width: 460,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (!_auth.configured)
-            Text('This build has no Google sign-in set up yet. It arrives in an update once the Google Cloud '
-                'project is ready.', style: TextStyle(color: p.body))
+            Text(
+                'This build has no Google sign-in set up yet. It arrives in an update once the Google Cloud '
+                'project is ready.',
+                style: TextStyle(color: p.body))
           else if (!signedIn)
-            Text('Sign in with Google to copy your notebooks to a "$kSyncFolderName" folder in your Drive. '
+            Text(
+                'Sign in with Google to copy your notebooks to a "$kSyncFolderName" folder in your Drive. '
                 'The website then shows them on any computer. The app can only see files it made.',
                 style: TextStyle(color: p.body))
           else ...[
             Text('Signed in as ${s!.email}', style: const TextStyle(fontWeight: FontWeight.w600)),
             const SizedBox(height: 4),
-            Text(
-                s.lastSync == null
-                    ? 'Not synced yet.'
-                    : 'Last sync ${_ago(s.lastSync!)} · ${s.notebooks} notebooks',
+            Text(s.lastSync == null ? 'Not synced yet.' : 'Last sync ${_ago(s.lastSync!)} · ${s.notebooks} notebooks',
                 style: TextStyle(color: p.muted, fontSize: 13)),
             const SizedBox(height: 8),
             SwitchListTile(

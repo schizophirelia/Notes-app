@@ -169,7 +169,9 @@ class _InboxDialogState extends State<_InboxDialog> {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               child: Row(children: [
                 TextButton.icon(
-                    onPressed: openDriveInbox, icon: Icon(AppIcons.openOut, size: 18), label: const Text('Open in Drive')),
+                    onPressed: openDriveInbox,
+                    icon: Icon(AppIcons.openOut, size: 18),
+                    label: const Text('Open in Drive')),
                 const Spacer(),
                 if (waiting > 1)
                   FilledButton.icon(
@@ -288,8 +290,8 @@ class _PdfRow extends StatelessWidget {
       child: ListTile(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         leading: Icon(AppIcons.pdf, color: pdf.isNew ? scheme.primary : context.pal.muted),
-        title: Text(pdf.title, maxLines: 2, overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontWeight: FontWeight.w700)),
+        title: Text(pdf.title,
+            maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
         subtitle: Text(pdf.isNew ? (details.isEmpty ? 'New' : 'New · $details') : 'Already in your notes'),
         trailing: pdf.isNew
             ? FilledButton.tonal(onPressed: busy ? null : onOpen, child: const Text('Open'))

@@ -95,8 +95,7 @@ class _DesignSheetState extends State<DesignSheet> {
                 decoration: BoxDecoration(
                   color: Color(col),
                   shape: BoxShape.circle,
-                  border: Border.all(
-                      color: d.coverColor == col ? scheme.primary : Colors.transparent, width: 3),
+                  border: Border.all(color: d.coverColor == col ? scheme.primary : Colors.transparent, width: 3),
                 ),
               ),
             ),
@@ -151,7 +150,8 @@ class _DesignSheetState extends State<DesignSheet> {
                 decoration: BoxDecoration(
                   color: Color(col),
                   shape: BoxShape.circle,
-                  border: Border.all(color: d.paperColor == col ? scheme.primary : context.pal.strongBorder,
+                  border: Border.all(
+                      color: d.paperColor == col ? scheme.primary : context.pal.strongBorder,
                       width: d.paperColor == col ? 3 : 1),
                 ),
               ),
@@ -170,8 +170,8 @@ class _DesignSheetState extends State<DesignSheet> {
       if (!widget.isNew)
         Padding(
           padding: const EdgeInsets.only(top: 16),
-          child: Text('Paper changes apply to pages you add from now on.',
-              style: Theme.of(context).textTheme.bodySmall),
+          child:
+              Text('Paper changes apply to pages you add from now on.', style: Theme.of(context).textTheme.bodySmall),
         ),
     ]);
 
@@ -190,9 +190,7 @@ class _DesignSheetState extends State<DesignSheet> {
             width: 190,
             height: 260,
             child: NotebookCover(
-                design: d,
-                title: _title.text.isEmpty ? 'Untitled' : _title.text,
-                imageFile: widget.coverImageFile),
+                design: d, title: _title.text.isEmpty ? 'Untitled' : _title.text, imageFile: widget.coverImageFile),
           ),
           const SizedBox(width: 20),
           SizedBox(

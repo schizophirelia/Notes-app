@@ -120,10 +120,16 @@ class _NewPinDialogState extends State<_NewPinDialog> {
     return AlertDialog(
       title: const Text('Lock with a PIN'),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
-        Text('You\'ll need this PIN (or your fingerprint) to open the notebook. If you forget it, the notes can\'t be opened.',
+        Text(
+            'You\'ll need this PIN (or your fingerprint) to open the notebook. If you forget it, the notes can\'t be opened.',
             style: TextStyle(color: context.pal.muted)),
         const SizedBox(height: 12),
-        TextField(controller: _a, autofocus: true, obscureText: true, keyboardType: TextInputType.number, decoration: d('New PIN')),
+        TextField(
+            controller: _a,
+            autofocus: true,
+            obscureText: true,
+            keyboardType: TextInputType.number,
+            decoration: d('New PIN')),
         const SizedBox(height: 8),
         TextField(
             controller: _b,

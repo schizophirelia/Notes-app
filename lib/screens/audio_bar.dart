@@ -61,7 +61,8 @@ class AudioBar extends StatelessWidget {
                 onSelected: (id) => a.select(a.recordings.firstWhere((x) => x.id == id)),
                 itemBuilder: (_) => [
                   for (final x in a.recordings.reversed)
-                    CheckedPopupMenuItem(value: x.id, checked: x == r, child: Text('${x.name} · ${formatMs(x.durationMs)}')),
+                    CheckedPopupMenuItem(
+                        value: x.id, checked: x == r, child: Text('${x.name} · ${formatMs(x.durationMs)}')),
                 ],
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -125,6 +126,7 @@ class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) => FadeTransition(
         opacity: Tween(begin: 0.35, end: 1.0).animate(_a),
-        child: Container(width: 12, height: 12, decoration: BoxDecoration(color: context.pal.danger, shape: BoxShape.circle)),
+        child: Container(
+            width: 12, height: 12, decoration: BoxDecoration(color: context.pal.danger, shape: BoxShape.circle)),
       );
 }

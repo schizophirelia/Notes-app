@@ -154,8 +154,8 @@ class _ClaudeSettingsState extends State<_ClaudeSettings> {
       ),
       actions: [
         TextButton(
-          onPressed: () => launchUrl(Uri.parse('https://console.anthropic.com/settings/keys'),
-              mode: LaunchMode.externalApplication),
+          onPressed: () =>
+              launchUrl(Uri.parse('https://console.anthropic.com/settings/keys'), mode: LaunchMode.externalApplication),
           child: const Text('Get a key'),
         ),
         if (_hasKey)
