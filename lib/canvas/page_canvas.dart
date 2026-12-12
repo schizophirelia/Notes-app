@@ -12,6 +12,7 @@ import '../theme.dart';
 import '../models/models.dart';
 import 'notebook_controller.dart';
 import 'painters.dart';
+import 'pen_history.dart';
 
 const double kPageGap = 28;
 
@@ -308,6 +309,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   @override
   void initState() {
     super.initState();
+    PenHistory.instance.start();
     c.onJumpToPage = _jumpTo;
     c.onFitWidth = () {
       final from = (_scale, _offset);
@@ -432,13 +434,18 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   final _hoverAt = ValueNotifier<Offset?>(null);
 
   /// Pressure from the device's own range, 0..1; 0.5 for fingers and mice.
-  double _pressure(PointerEvent e) {
-    if (!_isStylus(e)) return 0.5;
+  double _pressure(PointerEvent e) => _isStylus(e) ? _pressureOf(e, e.pressure) : 0.5;
+
+  /// [raw] pressure scaled by [e]'s device range.
+  double _pressureOf(PointerEvent e, double raw) {
     final lo = e.pressureMin, hi = e.pressureMax;
     final range = hi - lo;
-    final p = range > 0 ? (e.pressure - lo) / range : e.pressure;
+    final p = range > 0 ? (raw - lo) / range : raw;
     return p.clamp(0.0, 1.0);
   }
+
+  /// When the event happened, in the same milliseconds Android uses.
+  static double _ms(PointerEvent e) => e.timeStamp.inMicroseconds / 1000.0;
 
   /// Points closer than about a third of a screen pixel add nothing.
   double get _minStep => 0.35 / _scale;
@@ -526,7 +533,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
         case Tool.pen:
         case Tool.highlighter:
           _mode = _Mode.draw;
-          c.beginStroke(p, _pressure(e), guide: _rulerGuide(local));
+          c.beginStroke(p, _pressure(e), guide: _rulerGuide(local), timeMs: _ms(e));
         case Tool.lasso:
           final box = c.selectionBounds;
           final handle = c.resizeHandle;
@@ -596,7 +603,15 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       final p = _onActivePage(local);
       switch (_mode) {
         case _Mode.draw:
-          c.extendStroke(p, _pressure(e), minStep: _minStep);
+          // The pen samples Flutter skipped since the last move, then this one.
+          if (_isStylus(e)) {
+            final dpr = View.maybeOf(context)?.devicePixelRatio ?? 1.0;
+            for (final h in PenHistory.instance.takeFor(e.timeStamp, dpr)) {
+              final at = _onActivePage(PointerEvent.transformPosition(e.transform, e.position + h.delta));
+              c.extendStroke(at, _pressureOf(e, h.pressure), minStep: _minStep, timeMs: h.timeMs);
+            }
+          }
+          c.extendStroke(p, _pressure(e), minStep: _minStep, timeMs: _ms(e));
         case _Mode.erase:
           _eraserAt = p;
           c.eraseAt(p);
@@ -1125,6 +1140,7 @@ class _PageView extends StatelessWidget {
                   painter: OverlayPainter(
                     repaint: c.liveTick,
                     live: c.liveStroke,
+                    predicted: c.predicted,
                     lasso: c.lassoPath,
                     selectionBox: c.lassoPath.isEmpty ? c.selectionBounds : null,
                     eraserAt: eraserAt,

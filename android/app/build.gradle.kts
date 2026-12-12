@@ -69,3 +69,10 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // On-device calculator: the formula reader and a sandboxed JS engine for
+    // the maths library.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+    implementation("androidx.javascriptengine:javascriptengine:1.0.0")
+}

@@ -7,3 +7,7 @@
 -keep class androidx.room.** { *; }
 -keep class androidx.startup.** { *; }
 -dontwarn androidx.work.**
+
+# ONNX Runtime (on-device formula reader) binds its Java classes from native code.
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

@@ -642,12 +642,18 @@ class NotebookController extends ChangeNotifier {
   /// Straight-edge constraint for the stroke being drawn (from the ruler).
   (Offset, Offset)? strokeGuide;
 
-  void beginStroke(Offset p, double pressure, {(Offset, Offset)? guide}) {
+  void beginStroke(Offset p, double pressure, {(Offset, Offset)? guide, double? timeMs}) {
     final hl = tool == Tool.highlighter;
     _pressure = pressureOn ? pressure : 0.5;
     strokeGuide = guide;
     _snapped = false;
     final start = guide == null ? p : _project(p, guide);
+    final t = timeMs ?? _clockMs;
+    _filter = guide == null && smoothing > 0 ? (OneEuro2D.forLevel(smoothing)..reset(start.dx, start.dy, t)) : null;
+    _raw
+      ..clear()
+      ..add((start, t));
+    predicted.clear();
     liveStroke = Stroke(
       points: [InkPoint(start.dx, start.dy, _pressure)],
       color: hl ? highlighterColor : penColor,
@@ -674,17 +680,34 @@ class NotebookController extends ChangeNotifier {
 
   /// [minStep] is the smallest move worth a new point, in page units: the
   /// canvas passes a third of a screen pixel, so zoomed in you keep detail.
-  void extendStroke(Offset p, double pressure, {double minStep = 0.8}) {
+  ///
+  /// [timeMs] is when the pen was there (the event's time stamp), which the
+  /// live smoothing and the ink prediction use; it defaults to now.
+  void extendStroke(Offset p, double pressure, {double minStep = 0.8, double? timeMs}) {
     final s = liveStroke;
     if (s == null || _snapped) return;
-    final q = strokeGuide == null ? p : _project(p, strokeGuide!);
+    final t = timeMs ?? _clockMs;
+    final raw = strokeGuide == null ? p : _project(p, strokeGuide!);
+    _raw.add((raw, t));
+    if (_raw.length > 6) _raw.removeAt(0);
+    final f = _filter;
+    final q = f == null
+        ? raw
+        : (() {
+            final (x, y) = f.filter(raw.dx, raw.dy, t);
+            return Offset(x, y);
+          })();
+    _predict(minStep);
     final last = s.points.last;
-    if ((Offset(last.x, last.y) - q).distance < minStep) return; // skip jitter
+    if ((Offset(last.x, last.y) - q).distance < minStep) {
+      _tick();
+      return; // skip jitter
+    }
     // Pressure is eased so a single noisy reading can't blob or pinch the
     // line. The pen lands lightly, so the first points take the pressure
     // that follows instead of starting thin.
-    final raw = pressureOn ? pressure : 0.5;
-    _pressure = _pressure + (raw - _pressure) * 0.4;
+    final pr = pressureOn ? pressure : 0.5;
+    _pressure = _pressure + (pr - _pressure) * 0.4;
     if (s.points.length < 4 && pressureOn) {
       for (var i = 0; i < s.points.length; i++) {
         final o = s.points[i];
@@ -694,6 +717,49 @@ class NotebookController extends ChangeNotifier {
     s.points.add(InkPoint(q.dx, q.dy, _pressure));
     if (strokeGuide == null) _armHold();
     _tick();
+  }
+
+  final _clock = Stopwatch()..start();
+  double get _clockMs => _clock.elapsedMicroseconds / 1000.0;
+
+  /// Live smoothing for the stroke being drawn (null when smoothing is off
+  /// or the ruler is guiding it).
+  OneEuro2D? _filter;
+
+  /// The last few raw pen positions with their times, newest last.
+  final List<(Offset, double)> _raw = [];
+
+  /// A short guessed bit of line from the ink to just ahead of the pen tip,
+  /// so the ink doesn't trail behind it. Redrawn with every pen sample and
+  /// never saved.
+  final List<InkPoint> predicted = [];
+
+  /// How far ahead to guess, in milliseconds (about a frame and a bit).
+  static const predictAheadMs = 18.0;
+
+  void _predict(double minStep) {
+    predicted.clear();
+    final tool = liveStroke?.tool;
+    // Only solid ink: on see-through ink the guessed bit would show as a
+    // darker overlap.
+    if (strokeGuide != null || _raw.length < 3 || (tool != StrokeTool.pen && tool != StrokeTool.fountain)) return;
+    final (pn, tn) = _raw.last;
+    // Speed over the last ~25 ms, so one noisy sample can't fling it.
+    var k = _raw.length - 2;
+    while (k > 0 && tn - _raw[k].$2 < 25) {
+      k--;
+    }
+    final (p0, t0) = _raw[k];
+    final dt = tn - t0;
+    if (dt < 4) return;
+    final v = (pn - p0) / dt;
+    if (v.distance * 1000 < 40 * minStep) return; // barely moving: nothing to hide
+    var ahead = v * predictAheadMs;
+    final cap = 60 * minStep; // about 20 screen pixels
+    if (ahead.distance > cap) ahead = ahead / ahead.distance * cap;
+    predicted
+      ..add(InkPoint(pn.dx, pn.dy, _pressure))
+      ..add(InkPoint(pn.dx + ahead.dx, pn.dy + ahead.dy, _pressure));
   }
 
   /// Holding the pen still for a moment at the end of a stroke turns it
@@ -709,6 +775,7 @@ class NotebookController extends ChangeNotifier {
       final pr = s.points.map((p) => p.pressure).reduce((a, b) => a + b) / s.points.length;
       s.points = [for (final o in shape) InkPoint(o.dx, o.dy, pr)];
       _snapped = true;
+      predicted.clear();
       onShapeSnapped?.call();
       notifyListeners();
     });
@@ -717,6 +784,7 @@ class NotebookController extends ChangeNotifier {
   void cancelStroke() {
     _holdTimer?.cancel();
     liveStroke = null;
+    predicted.clear();
     notifyListeners();
   }
 
@@ -731,7 +799,15 @@ class NotebookController extends ChangeNotifier {
       notifyListeners();
       return; // a tap on a to-do box ticks it instead of leaving a dot
     }
-    if (!_snapped && !guided && smoothing > 0) s.points = smoothInk(s.points, smoothing);
+    predicted.clear();
+    // Smoothing already happened as the points came in, so the stroke stays
+    // exactly as drawn. It only finishes at the spot where the pen lifted.
+    if (!_snapped && !guided && _filter != null && _raw.length > 1 && s.points.length > 1) {
+      final end = _raw.last.$1;
+      final l = s.points.last;
+      if ((Offset(l.x, l.y) - end).distance > 0.3) s.points.add(InkPoint(end.dx, end.dy, l.pressure));
+    }
+    _filter = null;
     if (s.points.length == 1) {
       final p = s.points.first; // a tap makes a dot
       s.points.add(InkPoint(p.x + 0.1, p.y + 0.1, p.pressure));

@@ -128,3 +128,4 @@ answerKey f key
 exam r school
 history r history
 transcript r transcribe
+calculator r function

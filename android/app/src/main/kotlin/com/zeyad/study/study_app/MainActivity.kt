@@ -5,10 +5,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.InputDevice
+import android.view.MotionEvent
 import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.BasicMessageChannel
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMessageCodec
 import java.io.File
 
 /**
@@ -22,6 +25,7 @@ import java.io.File
 class MainActivity : FlutterFragmentActivity() {
     private var channel: MethodChannel? = null
     private var pending: String? = null
+    private var penHistory: BasicMessageChannel<Any>? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -36,6 +40,33 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
+        // The on-device calculator: formula reader and maths engine, off the UI thread.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "notes/math").setMethodCallHandler { call, result ->
+            val main = android.os.Handler(mainLooper)
+            fun work(job: () -> Any?) = Thread {
+                try {
+                    val r = job()
+                    main.post { result.success(r) }
+                } catch (e: Throwable) {
+                    main.post { result.error("math", e.message ?: e.toString(), null) }
+                }
+            }.start()
+            when (call.method) {
+                "read" -> work {
+                    MathNative.read(
+                        call.argument<String>("encoder")!!,
+                        call.argument<String>("decoder")!!,
+                        call.argument<FloatArray>("pixels")!!,
+                        call.argument<Int>("size")!!,
+                        call.argument<Int>("maxTokens") ?: 200,
+                    )
+                }
+                "jsSupported" -> result.success(MathNative.jsSupported())
+                "js" -> work { MathNative.js(this, call.argument<String>("code")!!, call.argument<Boolean>("fresh") ?: false) }
+                else -> result.notImplemented()
+            }
+        }
+        penHistory = BasicMessageChannel(flutterEngine.dartExecutor.binaryMessenger, "notes/pen-history", StandardMessageCodec.INSTANCE)
         // Recordings to 16 kHz WAV for on-device transcription, off the UI thread.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "notes/audio").setMethodCallHandler { call, result ->
             when (call.method) {
@@ -55,6 +86,41 @@ class MainActivity : FlutterFragmentActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    /**
+     * A pen reports its position several times per screen frame, and Android
+     * packs the in-between samples into each move event as "history". Flutter
+     * only reads the newest one, so fast curves turned into straight pieces.
+     * The in-between samples go to the canvas here, just before Flutter sees
+     * the event: [event time ms, event x, event y, then x, y, pressure, time ms
+     * for each sample], in screen pixels.
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val ch = penHistory
+        if (ch != null && ev.actionMasked == MotionEvent.ACTION_MOVE && ev.historySize > 0) {
+            try {
+                for (i in 0 until ev.pointerCount) {
+                    val tool = ev.getToolType(i)
+                    if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER) continue
+                    val n = ev.historySize
+                    val out = DoubleArray(3 + n * 4)
+                    out[0] = ev.eventTime.toDouble()
+                    out[1] = ev.getX(i).toDouble()
+                    out[2] = ev.getY(i).toDouble()
+                    for (h in 0 until n) {
+                        out[3 + h * 4] = ev.getHistoricalX(i, h).toDouble()
+                        out[4 + h * 4] = ev.getHistoricalY(i, h).toDouble()
+                        out[5 + h * 4] = ev.getHistoricalPressure(i, h).toDouble()
+                        out[6 + h * 4] = ev.getHistoricalEventTime(h).toDouble()
+                    }
+                    ch.send(out)
+                    break
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

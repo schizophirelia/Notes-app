@@ -16,7 +16,11 @@ import 'package:study_app/screens/notebook_screen.dart';
 import 'package:study_app/screens/stats_screen.dart';
 import 'package:study_app/screens/sync_sheet.dart' show AutoSync;
 import 'package:study_app/screens/tool_panels.dart';
+import 'package:study_app/ai/neat_ink.dart';
 import 'package:study_app/audio/transcriber.dart';
+import 'package:study_app/math/calculator.dart';
+import 'package:study_app/math/math_engine.dart';
+import 'package:study_app/math/math_reader.dart';
 import 'package:whisper_kit/whisper_kit.dart' show WhisperModel;
 
 import 'speech_sample.g.dart';
@@ -154,4 +158,30 @@ void main() {
     print('TRANSCRIPT: $text');
     expect(text, anyOf(contains('cell'), contains('mitochondria'), contains('chloroplast'), contains('power')));
   }, timeout: const Timeout(Duration(minutes: 15)));
+
+  testWidgets('the calculator works out maths on the device', (t) async {
+    final engine = DeviceMathEngine();
+    final r = await engine.run('defint(x^2,0,3,x)');
+    // ignore: avoid_print
+    print('MATHENGINE: ${r.exact} ${r.error ?? ''}');
+    expect(r.exact, '9');
+    final calc = await calculateLatex(r'\frac { d } { d x } x ^ { 3 }', engine: engine);
+    // ignore: avoid_print
+    print('MATHCALC: ${calc.answerText} ${calc.error ?? ''}');
+    expect(calc.answerText, '= 3x²');
+  }, timeout: const Timeout(Duration(minutes: 5)));
+
+  testWidgets('the calculator reads handwriting on the device', (t) async {
+    final reader = DeviceMathReader();
+    if (!await reader.hasModel()) await reader.download();
+    final neat = await NeatInk.load();
+    final ink = neat.write('2+3', const Offset(40, 40), height: 40);
+    final latex = await reader.read(ink);
+    // ignore: avoid_print
+    print('MATHREAD: $latex');
+    expect(latex.trim(), isNotEmpty);
+    final calc = await calculateLatex(latex);
+    // ignore: avoid_print
+    print('MATHREADCALC: ${calc.answerText} ${calc.error ?? ''}');
+  }, timeout: const Timeout(Duration(minutes: 10)));
 }

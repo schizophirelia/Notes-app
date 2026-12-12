@@ -560,6 +560,7 @@ class OverlayPainter extends CustomPainter {
   OverlayPainter({
     super.repaint,
     this.live,
+    this.predicted = const [],
     this.lasso = const [],
     this.selectionBox,
     this.eraserAt,
@@ -569,6 +570,9 @@ class OverlayPainter extends CustomPainter {
     this.highlight,
   });
   final Stroke? live;
+
+  /// A guessed bit of line just ahead of the pen tip (not part of [live]).
+  final List<InkPoint> predicted;
   final List<Offset> lasso;
   final Rect? selectionBox;
   final Offset? eraserAt;
@@ -596,7 +600,16 @@ class OverlayPainter extends CustomPainter {
       canvas.drawRRect(
           RRect.fromRectAndRadius(liveTape!, const Radius.circular(6)), Paint()..color = const Color(0xAAFFC94D));
     }
-    if (live != null) paintStroke(canvas, live!);
+    final l = live;
+    if (l != null) {
+      paintStroke(canvas, l);
+      if (predicted.isNotEmpty && l.points.isNotEmpty) {
+        paintStroke(
+            canvas,
+            Stroke(
+                id: 'predicted', points: [l.points.last, ...predicted], color: l.color, width: l.width, tool: l.tool));
+      }
+    }
     if (laser.length > 1) {
       final now = DateTime.now();
       for (var i = 1; i < laser.length; i++) {

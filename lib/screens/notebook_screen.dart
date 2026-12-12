@@ -26,6 +26,7 @@ import '../widgets/designs.dart';
 import '../widgets/tool_glyph.dart';
 import 'ai_sheets.dart';
 import 'audio_bar.dart';
+import 'calc_sheet.dart';
 import 'design_sheet.dart';
 import 'notebook_dialogs.dart';
 import 'page_sidebar.dart';
@@ -668,6 +669,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
                             snip: _snip,
                             lookUp: _lookUp,
                             ai: _aiSelection,
+                            calculate: () => runCalculator(context, c),
                           ))),
                   if (_askOpen)
                     Positioned(
@@ -926,8 +928,16 @@ class _ToolButton extends StatelessWidget {
 /// What the lasso's "More" menu can do, wired up by the notebook screen.
 class SelectionActions {
   const SelectionActions(
-      {required this.link, required this.toText, required this.snip, required this.lookUp, required this.ai});
+      {required this.link,
+      required this.toText,
+      required this.snip,
+      required this.lookUp,
+      required this.ai,
+      required this.calculate});
   final VoidCallback link, toText, snip, lookUp;
+
+  /// The on-tablet calculator on the circled maths.
+  final VoidCallback calculate;
 
   /// Claude on the selection: explain, check, solve, math, neat.
   final ValueChanged<String> ai;
@@ -1146,6 +1156,13 @@ class _Toolbar extends StatelessWidget {
             icon: Icon(AppIcons.typed, size: 18),
             label: const Text('To text'),
           ),
+        if (actions != null)
+          TextButton.icon(
+            key: const ValueKey('calculate'),
+            onPressed: actions!.calculate,
+            icon: Icon(AppIcons.calculator, size: 18),
+            label: const Text('Calculate'),
+          ),
         Builder(
           builder: (ctx) => action(
               AppIcons.colour, 'Colour, pen type and thickness', () => showToolPanel(ctx, (_) => SelectionPanel(c: c))),
@@ -1181,9 +1198,9 @@ class _Toolbar extends StatelessWidget {
       Widget row(List<Widget> ws) => SingleChildScrollView(
           scrollDirection: Axis.horizontal, child: Row(mainAxisSize: MainAxisSize.min, children: ws));
       final cut = items.indexWhere((w) => w is _RowBreak);
-      // Narrow screens put the selection actions on a second row so nothing
-      // hides off the edge. Wide screens: one row.
-      if (box.maxWidth >= 1100 || cut < 0) {
+      // The selection actions go on a second row so nothing hides off the
+      // edge. Only very wide screens fit everything on one row.
+      if (box.maxWidth >= 1500 || cut < 0) {
         return FloatingBar(
             child: row([
           for (final w in items)

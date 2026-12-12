@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:study_app/canvas/notebook_controller.dart';
+import 'package:study_app/canvas/pen_history.dart';
 import 'package:study_app/canvas/smoothing.dart';
 import 'package:study_app/data/local_store.dart';
 import 'package:study_app/import/importer.dart';
@@ -223,7 +224,7 @@ void main() {
   });
 
   test('pressure is eased, the first points are not left thin, and corners stay sharp', () {
-    final c = NotebookController(Notebook(title: 'p'), tempStore());
+    final c = NotebookController(Notebook(title: 'p'), tempStore())..smoothing = 0;
     c.beginStroke(const Offset(0, 0), 0.05);
     c.extendStroke(const Offset(5, 0), 0.8);
     c.extendStroke(const Offset(10, 0), 0.8);
@@ -246,6 +247,58 @@ void main() {
     final out = smoothInk(v, 2);
     final lowest = out.map((p) => p.y).reduce((a, b) => a > b ? a : b);
     expect(lowest, closeTo(80, 0.5));
+  });
+
+  test('ink is smoothed as it is drawn and does not move when the pen lifts', () {
+    final c = NotebookController(Notebook(title: 'live'), tempStore())..smoothing = 1;
+    c.beginStroke(const Offset(0, 100), 0.5, timeMs: 0);
+    final raw = <Offset>[];
+    for (var i = 1; i <= 60; i++) {
+      final p = Offset(i * 1.0, 100 + (i.isEven ? 0.8 : -0.8)); // slow, jittery line
+      raw.add(p);
+      c.extendStroke(p, 0.5, timeMs: i * 8.0);
+    }
+    final s = c.liveStroke!;
+    double wobble(Iterable<double> ys) => ys.map((y) => (y - 100).abs()).reduce((a, b) => a + b) / ys.length;
+    expect(wobble(s.points.skip(5).map((p) => p.y)), lessThan(wobble(raw.map((p) => p.dy)) * 0.6));
+    final before = [for (final p in s.points) p.offset];
+    c.endStroke();
+    final saved = c.page.strokes.last.points.map((p) => p.offset).toList();
+    expect(saved.take(before.length), before); // nothing shifted on lift
+    expect(saved.last, raw.last); // and it ends where the pen lifted
+  });
+
+  test('pen ink is drawn a little ahead of the tip, never saved', () {
+    final c = NotebookController(Notebook(title: 'predict'), tempStore())..smoothing = 0;
+    c.beginStroke(const Offset(0, 0), 0.5, timeMs: 0);
+    for (var i = 1; i <= 10; i++) {
+      c.extendStroke(Offset(i * 4.0, 0), 0.5, timeMs: i * 8.0);
+    }
+    expect(c.predicted, hasLength(2));
+    expect(c.predicted.last.x, greaterThan(40)); // ahead of the last real point
+    expect(c.predicted.last.x, lessThan(40 + 60 * 0.8 + 0.01)); // but not far
+    c.endStroke();
+    expect(c.predicted, isEmpty);
+    expect(c.page.strokes.last.points.last.x, 40);
+
+    c.setTool(Tool.highlighter);
+    c.beginStroke(const Offset(0, 50), 0.5, timeMs: 0);
+    for (var i = 1; i <= 10; i++) {
+      c.extendStroke(Offset(i * 4.0, 50), 0.5, timeMs: i * 8.0);
+    }
+    expect(c.predicted, isEmpty); // see-through ink would show the overlap
+    c.endStroke();
+  });
+
+  test('pen samples Android packs between move events are handed back in order', () {
+    final h = PenHistory.instance..clear();
+    // Event at 100 ms, at (300, 200) px; two samples before it.
+    h.add(Float64List.fromList([100, 300, 200, 280, 190, 0.4, 92, 290, 195, 0.5, 96]));
+    expect(h.takeFor(const Duration(milliseconds: 50), 2), isEmpty); // not this event's
+    final got = h.takeFor(const Duration(milliseconds: 100), 2);
+    expect(got.map((s) => s.delta), [const Offset(-10, -5), const Offset(-5, -2.5)]);
+    expect(got.map((s) => s.timeMs), [92, 96]);
+    expect(h.takeFor(const Duration(milliseconds: 100), 2), isEmpty); // used once
   });
 
   testWidgets('a hovering pen shows where it will write; pressure can be turned off', (tester) async {
