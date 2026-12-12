@@ -29,7 +29,8 @@ class DocumentCanvas extends StatefulWidget {
     this.bottomInset = 80,
     this.onOpenLink,
     this.onAudioTap,
-    this.onPenDetected,
+    this.onFingerScroll,
+    this.onTapGesture,
   });
   final NotebookController c;
   final String assetsDir;
@@ -41,8 +42,12 @@ class DocumentCanvas extends StatefulWidget {
   /// Tapping ink that has a recording time (when tap-to-play is on).
   final ValueChanged<Stroke>? onAudioTap;
 
-  /// The pen was used for the first time and fingers switched to scrolling.
-  final VoidCallback? onPenDetected;
+  /// A finger tried to write on a device where no pen was ever used: fingers
+  /// only scroll, so the screen can say how to let them draw.
+  final VoidCallback? onFingerScroll;
+
+  /// A two- or three-finger tap undid or redid something ("Undo"/"Redo").
+  final ValueChanged<String>? onTapGesture;
 
   /// Space kept clear for the floating toolbars.
   final double topInset, bottomInset;
@@ -268,20 +273,27 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   bool _isStylus(PointerEvent e) => e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
 
-  /// Palm rejection: once a pen has been used on this screen, fingers only
-  /// pan and zoom. While the pen is near or on the glass (and for a moment
-  /// after), touches are ignored entirely, so a resting hand does nothing.
+  /// Palm rejection. By default only the pen draws and fingers pan and zoom.
+  /// While the pen is near or on the glass (and for a moment after), new
+  /// touches are ignored entirely, so a resting hand does nothing at all.
   bool _penSeen = false;
   DateTime _penActiveAt = DateTime(0);
   bool get _fingersDraw => !c.stylusOnly;
-  bool get _palmWindow => _penSeen && DateTime.now().difference(_penActiveAt).inMilliseconds < 450;
+  bool get _palmWindow => _penSeen && DateTime.now().difference(_penActiveAt).inMilliseconds < 600;
+
+  /// Touches judged to be a hand: ignored until they lift.
+  final Set<int> _ignored = {};
+
+  /// A contact much bigger than a fingertip is the side of a hand.
+  static bool isPalmContact(PointerEvent e) =>
+      e.kind == PointerDeviceKind.touch && (e.radiusMajor > 110 || e.size > 0.5);
 
   void _notePen(PointerEvent e) {
     if (!_isStylus(e)) return;
     _penActiveAt = DateTime.now();
     if (_penSeen) return;
     _penSeen = true;
-    if (c.penDetected()) widget.onPenDetected?.call();
+    c.penDetected();
   }
 
   /// Holding the pen's side button (Lenovo Precision Pen, most active pens)
@@ -301,12 +313,42 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   Offset _onActivePage(Offset viewport) => _toDoc(viewport) - _pageOrigin(c.pageIndex);
 
+  // Two-finger tap undoes, three-finger tap redoes.
+  DateTime? _tapGestureAt;
+  int _tapFingers = 0;
+  bool _tapMoved = false;
+  final Map<int, Offset> _touchStart = {};
+  bool _hinted = false;
+
+  void _noteTouchDown(PointerDownEvent e) {
+    if (_touches.isEmpty && _toolPointer == null) {
+      _tapGestureAt = DateTime.now();
+      _tapFingers = 0;
+      _tapMoved = false;
+    }
+    _tapFingers++;
+    _touchStart[e.pointer] = e.localPosition;
+  }
+
   void _onDown(PointerDownEvent e) {
     _ticker.stop();
     _notePen(e);
     final local = e.localPosition;
     final touch = e.kind == PointerDeviceKind.touch;
-    if (touch && (_palmWindow || (_toolPointer != null && _penSeen))) return; // palm
+    if (touch && (_palmWindow || (_toolPointer != null && _penSeen) || isPalmContact(e))) {
+      _ignored.add(e.pointer); // palm
+      return;
+    }
+    if (_isStylus(e) && _touches.isNotEmpty) {
+      // The hand landed first (moving the page, or drawing when fingers may
+      // draw): the pen wins and the hand is ignored from here on.
+      if (_toolPointer != null && _touches.containsKey(_toolPointer)) _cancelToolGesture();
+      _ignored.addAll(_touches.keys);
+      _touches.clear();
+      _trackers.clear();
+      _tapGestureAt = null;
+    }
+    if (touch) _noteTouchDown(e);
     final canUseTool = _toolPointer == null &&
         (_isStylus(e) || e.kind == PointerDeviceKind.mouse || (touch && _fingersDraw && _touches.isEmpty));
 
@@ -405,7 +447,16 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   void _onMove(PointerMoveEvent e) {
     _notePen(e);
+    if (_ignored.contains(e.pointer)) return;
     final local = e.localPosition;
+    final start = _touchStart[e.pointer];
+    if (start != null && (local - start).distance > 14) {
+      _tapMoved = true;
+      if (!_hinted && c.stylusOnly && !c.penEverSeen && _touches.length == 1 && _isInkTool) {
+        _hinted = true;
+        widget.onFingerScroll?.call();
+      }
+    }
     if (e.pointer == _toolPointer && _mode != _Mode.navigate) {
       final p = _onActivePage(local);
       switch (_mode) {
@@ -460,8 +511,15 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     });
   }
 
+  bool get _isInkTool => c.tool == Tool.pen || c.tool == Tool.highlighter;
+
   void _onUp(PointerEvent e) {
     _notePen(e);
+    if (_ignored.remove(e.pointer)) {
+      _touchStart.remove(e.pointer);
+      return;
+    }
+    if (_touchStart.remove(e.pointer) != null && _tapGesture(e)) return;
     final wasNav = _touches.containsKey(e.pointer) && e.pointer != _toolPointer;
     if (wasNav &&
         _touches.length == 1 &&
@@ -523,6 +581,29 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     _toolPointer = null;
     _mode = _touches.isEmpty ? _Mode.none : _Mode.navigate;
     setState(() {});
+  }
+
+  /// Two fingers tapped together: undo. Three: redo. Returns true when the
+  /// last finger of such a tap lifted.
+  bool _tapGesture(PointerEvent e) {
+    final at = _tapGestureAt;
+    final others = _touches.keys.where((k) => k != e.pointer).length + (_toolPointer != null && _toolPointer != e.pointer ? 1 : 0);
+    if (at == null || others > 0 || e is! PointerUpEvent) {
+      if (others == 0) _tapGestureAt = null;
+      return false;
+    }
+    _tapGestureAt = null;
+    final quick = DateTime.now().difference(at).inMilliseconds < 350;
+    if (!quick || _tapMoved || _tapFingers < 2 || _tapFingers > 3) return false;
+    _touches.remove(e.pointer);
+    _trackers.remove(e.pointer);
+    if (_toolPointer == e.pointer) _cancelToolGesture();
+    _fingerDownAt = null;
+    _tapFingers == 2 ? c.undo() : c.redo();
+    widget.onTapGesture?.call(_tapFingers == 2 ? 'Undo' : 'Redo');
+    _mode = _Mode.none;
+    setState(() {});
+    return true;
   }
 
   /// A tap with the tool pointer that isn't drawing: links and audio.
@@ -1103,6 +1184,7 @@ class _ZoomWindowState extends State<ZoomWindow> {
         onPointerDown: (e) {
           if (_pointer != null) return;
           if (c.stylusOnly && e.kind == PointerDeviceKind.touch) return;
+          if (_DocumentCanvasState.isPalmContact(e)) return;
           _pointer = e.pointer;
           if (c.tool != Tool.pen && c.tool != Tool.highlighter) c.setTool(Tool.pen);
           c.beginStroke(_toPage(e.localPosition), e.pressure);

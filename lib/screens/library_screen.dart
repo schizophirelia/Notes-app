@@ -6,14 +6,16 @@ import '../data/local_store.dart';
 import '../import/importer.dart';
 import '../models/models.dart';
 import '../services/app_version.dart';
-import '../services/language.dart';
+import '../services/language.dart' show addToGoogleCalendar;
 import '../services/launch_actions.dart';
+import '../sync/drive_inbox.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/designs.dart';
 import 'ai_sheets.dart';
 import 'backup_sheet.dart';
 import 'design_sheet.dart';
+import 'inbox_sheet.dart';
 import 'lock.dart';
 import 'notebook_screen.dart';
 import 'sync_sheet.dart';
@@ -96,6 +98,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     WidgetsBinding.instance.addObserver(this);
     _reload();
     AutoSync.kick(store, delay: const Duration(seconds: 20));
+    if (AutoSync.active) Future<void>.delayed(const Duration(seconds: 2), _checkInbox);
     _launches = LaunchActions.instance.stream.listen(_onLaunch);
     LaunchActions.instance.takePending().then((a) {
       if (a != null) _onLaunch(a);
@@ -105,7 +108,76 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) AutoSync.kick(store, delay: Duration.zero);
+    if (state == AppLifecycleState.resumed && AutoSync.active) _checkInbox();
   }
+
+  // ---- PDFs from Claude (the Notes Inbox folder in Drive) -------------------
+
+  DateTime _inboxCheckedAt = DateTime(0);
+  bool _inboxBusy = false;
+
+  /// Quietly looks for new PDFs from Claude. With auto-add on (the default)
+  /// they go straight into the Inbox folder; otherwise a banner offers them.
+  Future<void> _checkInbox({bool force = false}) async {
+    if (_inboxBusy || !mounted || !inboxConfigured()) return;
+    if (!force && DateTime.now().difference(_inboxCheckedAt) < const Duration(minutes: 1)) return;
+    if (!await DriveInbox.connected(store)) return;
+    _inboxBusy = true;
+    _inboxCheckedAt = DateTime.now();
+    try {
+      final inbox = DriveInbox(store, inboxApi());
+      final fresh = (await inbox.list()).where((p) => p.isNew).toList();
+      if (fresh.isEmpty || !mounted || !await DriveInbox.autoImport(store)) return;
+      String? last;
+      for (final p in fresh.reversed) {
+        last = await _inboxImport(inbox, p, open: false, quiet: true) ?? last;
+      }
+      if (!mounted || last == null) return;
+      final folder = await _inboxFolder();
+      if (!mounted) return;
+      final n = fresh.length;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(n == 1 ? 'Added "${fresh.first.title}" from Claude to Inbox' : 'Added $n PDFs from Claude to Inbox'),
+        action: SnackBarAction(
+            label: n == 1 ? 'Open' : 'Show',
+            onPressed: () async {
+              if (n > 1) {
+                setState(() => _view = _InFolder(folder));
+                return;
+              }
+              final nb = await store.loadNotebook(last!);
+              if (nb != null && mounted) await _openNotebook(nb);
+            }),
+      ));
+    } catch (_) {
+      // Offline or signed out: the sidebar still opens the list by hand.
+    } finally {
+      _inboxBusy = false;
+    }
+  }
+
+  /// Opens a PDF from Claude: downloads it and imports it into the Inbox
+  /// folder, or opens the notebook it was already imported into.
+  Future<String?> _inboxImport(DriveInbox inbox, InboxPdf pdf, {bool open = true, bool quiet = false}) async {
+    if (!pdf.isNew) {
+      final nb = await store.loadNotebook(pdf.notebookId!);
+      if (nb != null && open && mounted) await _openNotebook(nb);
+      return pdf.notebookId;
+    }
+    final id = await _importPdfFrom(null, pdf.title,
+        folderId: await _inboxFolder(), open: false, quiet: quiet, fetch: () => inbox.download(pdf));
+    if (id != null) await inbox.markImported(pdf, id);
+    await inbox.clearCache();
+    final nb = id != null && open ? await store.loadNotebook(id) : null;
+    if (nb != null && mounted) {
+      await _openNotebook(nb);
+    } else {
+      await _reload();
+    }
+    return id;
+  }
+
+  void _showClaudePdfs() => showClaudePdfs(context, store, onImport: _inboxImport).then((_) => _reload());
 
   @override
   void dispose() {
@@ -318,33 +390,43 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     await _importPdfFrom(picked.path, picked.title, folderId: _currentFolderId);
   }
 
-  Future<void> _importPdfFrom(String path, String title, {String? folderId}) async {
-    if (!mounted) return;
+  /// Turns a PDF into a notebook. [fetch] downloads it first (from Drive);
+  /// [open] opens it when done; [quiet] skips the progress dialog.
+  /// Returns the notebook id, or null when it failed.
+  Future<String?> _importPdfFrom(String? path, String title,
+      {String? folderId, bool open = true, bool quiet = false, Future<String> Function()? fetch}) async {
+    if (!mounted) return null;
     final nb = Notebook(
       title: title,
       folderId: folderId,
       design: NotebookDesign(paper: PaperStyle.blank, coverPattern: 'image', coverColor: 0xFF37474F),
     );
-    final progress = ValueNotifier<(int, int)>((0, 0));
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _ProgressDialog(title: 'Importing "$title"', progress: progress),
-    );
+    final progress = ValueNotifier<(int, int)>((fetch == null ? 0 : -1, 0));
+    if (!quiet) {
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _ProgressDialog(title: 'Importing "$title"', progress: progress),
+      );
+    }
     try {
-      final pages = await Importer(store).renderPdf(nb.id, path, onProgress: (d, t) => progress.value = (d, t));
+      final file = path ?? await fetch!();
+      progress.value = (0, 0);
+      final pages = await Importer(store).renderPdf(nb.id, file, onProgress: (d, t) => progress.value = (d, t));
       if (pages.isEmpty) throw StateError('No pages found');
       nb.pages = pages;
       nb.design.coverImage = pages.first.images.first.file;
       await store.save(nb);
-      if (!mounted) return;
-      Navigator.of(context).pop(); // progress
-      await _openNotebook(nb);
+      if (!mounted) return nb.id;
+      if (!quiet) Navigator.of(context).pop(); // progress
+      if (open) await _openNotebook(nb);
+      return nb.id;
     } catch (e) {
       await store.delete(nb.id);
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Couldn\'t import that PDF ($e).')));
+      if (!mounted) return null;
+      if (!quiet) Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Couldn\'t import "$title" ($e).')));
+      return null;
     }
   }
 
@@ -357,7 +439,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   }
 
   Future<void> _openNotebook(Notebook nb, {String? pageId}) async {
-    await Navigator.of(context).push(MaterialPageRoute(
+    await Navigator.of(context).push(NotebookRoute(
       builder: (_) => NotebookScreen(notebook: nb, store: store, initialPageId: pageId),
     ));
     await _reload();
@@ -510,6 +592,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       onBackup: _backupSheet,
       onClaude: () => showClaudeSettings(context, store),
       onSync: () => showSyncSettings(context, store),
+      onClaudePdfs: _showClaudePdfs,
       onThemeMode: _setThemeMode,
       tags: {
         for (final n in (_notebooks ?? <NotebookMeta>[]).where((n) => n.deletedAt == null))
@@ -643,7 +726,42 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
         const SizedBox(height: 20),
         if (!wide) ...[search, const SizedBox(height: 12)],
         actions,
+        ValueListenableBuilder<int>(
+          valueListenable: DriveInbox.waiting,
+          builder: (context, n, _) => AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            child: n == 0 ? const SizedBox(width: double.infinity) : _inboxBanner(n),
+          ),
+        ),
       ]),
+    );
+  }
+
+  Widget _inboxBanner(int n) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Material(
+        color: scheme.primaryContainer,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: _showClaudePdfs,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+            child: Row(children: [
+              Icon(AppIcons.inboxNew, color: scheme.onPrimaryContainer),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(n == 1 ? '1 new PDF from Claude' : '$n new PDFs from Claude',
+                    style: TextStyle(fontWeight: FontWeight.w700, color: scheme.onPrimaryContainer)),
+              ),
+              FilledButton(onPressed: _showClaudePdfs, child: const Text('Show')),
+            ]),
+          ),
+        ),
+      ),
     );
   }
 
@@ -880,6 +998,7 @@ class _Sidebar extends StatelessWidget {
     required this.onBackup,
     required this.onClaude,
     required this.onSync,
+    required this.onClaudePdfs,
     required this.onThemeMode,
     this.tags = const [],
     this.trashCount = 0,
@@ -889,6 +1008,7 @@ class _Sidebar extends StatelessWidget {
   final VoidCallback onBackup;
   final VoidCallback onClaude;
   final VoidCallback onSync;
+  final VoidCallback onClaudePdfs;
   final ValueChanged<ThemeMode> onThemeMode;
   final _View view;
   final List<Folder> folders;
@@ -921,6 +1041,41 @@ class _Sidebar extends StatelessWidget {
                           color: selected ? scheme.onPrimaryContainer : context.pal.body,
                         )),
                   ),
+                ]),
+              ),
+            ),
+          ),
+        );
+
+    Widget section(String label) => Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 4, 6),
+          child: Text(label,
+              style: Theme.of(context)
+                  .textTheme
+                  .labelSmall
+                  ?.copyWith(letterSpacing: 1.4, fontWeight: FontWeight.w800, color: context.pal.faint)),
+        );
+
+    Widget service(IconData icon, String label, VoidCallback? onTap, {Widget? trailing, Color? color}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 1),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 9, 12, 9),
+                child: Row(children: [
+                  Icon(icon, size: 20, color: color ?? context.pal.body),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.w600, color: context.pal.body)),
+                  ),
+                  if (trailing != null) trailing,
                 ]),
               ),
             ),
@@ -999,72 +1154,26 @@ class _Sidebar extends StatelessWidget {
       ],
       const SizedBox(height: 8),
       item(AppIcons.trash, trashCount == 0 ? 'Trash' : 'Trash ($trashCount)', const _Trash(), view is _Trash),
-      const SizedBox(height: 10),
-      const Divider(),
-      Material(
-        type: MaterialType.transparency,
-        child: ListTile(
-          dense: true,
-          leading: Icon(AppIcons.backup),
-          title: const Text('Backup & restore', style: TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: const Text('Save everything to Google Drive'),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          onTap: onBackup,
-        ),
+      const SizedBox(height: 18),
+      section('SERVICES'),
+      ValueListenableBuilder<int>(
+        valueListenable: DriveInbox.waiting,
+        builder: (context, n, _) => service(AppIcons.inboxNew, 'PDFs from Claude', onClaudePdfs,
+            trailing: n == 0
+                ? null
+                : Badge(
+                    label: Text('$n new'),
+                    backgroundColor: scheme.primary,
+                    textColor: scheme.onPrimary,
+                  )),
       ),
-      Material(
-        type: MaterialType.transparency,
-        child: ListTile(
-          dense: true,
-          leading: Icon(AppIcons.inbox),
-          title: const Text('PDFs from Claude', style: TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: const Text('Open the Notes Inbox in Drive, then Open with Notes'),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          onTap: openDriveInbox,
-        ),
-      ),
-      Material(
-        type: MaterialType.transparency,
-        child: ListTile(
-          dense: true,
-          leading: Icon(AppIcons.claude, color: const Color(0xFF5B4FCF)),
-          title: const Text('Claude', style: TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: const Text('API key, monthly limit, usage'),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          onTap: onClaude,
-        ),
-      ),
-      Material(
-        type: MaterialType.transparency,
-        child: ListTile(
-          dense: true,
-          leading: Icon(AppIcons.cloudSync),
-          title: const Text('Website & Drive sync', style: TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: const Text('See your notebooks on any computer'),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          onTap: onSync,
-        ),
-      ),
-      Material(
-        type: MaterialType.transparency,
-        child: ListTile(
-          dense: true,
-          leading: Icon(AppIcons.download),
-          title: const Text('Updates', style: TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: Text(appVersionLabel),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          onTap: appRepo.isEmpty ? null : openUpdates,
-        ),
-      ),
-      const SizedBox(height: 12),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(14, 0, 4, 8),
-        child: Text('APPEARANCE',
-            style: Theme.of(context)
-                .textTheme
-                .labelSmall
-                ?.copyWith(letterSpacing: 1.4, fontWeight: FontWeight.w800, color: context.pal.faint)),
-      ),
+      service(AppIcons.claude, 'Claude', onClaude, color: const Color(0xFF5B4FCF)),
+      service(AppIcons.cloudSync, 'Website & Drive sync', onSync),
+      service(AppIcons.backup, 'Backup & restore', onBackup),
+      service(AppIcons.download, 'Updates', appRepo.isEmpty ? null : openUpdates,
+          trailing: Text(appBuild == 0 ? 'dev' : 'v1.0.$appBuild', style: TextStyle(color: context.pal.faint, fontSize: 12))),
+      const SizedBox(height: 18),
+      section('APPEARANCE'),
       ValueListenableBuilder<ThemeMode>(
         valueListenable: themeMode,
         builder: (context, mode, _) => _ThemeSwitch(mode: mode, onChanged: onThemeMode),
@@ -1348,9 +1457,13 @@ class _ProgressDialog extends StatelessWidget {
         builder: (_, v, __) {
           final (done, total) = v;
           return Column(mainAxisSize: MainAxisSize.min, children: [
-            LinearProgressIndicator(value: total == 0 ? null : done / total),
+            LinearProgressIndicator(value: total <= 0 ? null : done / total),
             const SizedBox(height: 12),
-            Text(total == 0 ? 'Opening…' : 'Page $done of $total'),
+            Text(done < 0
+                ? 'Downloading from Google Drive…'
+                : total == 0
+                    ? 'Opening…'
+                    : 'Page $done of $total'),
           ]);
         },
       ),

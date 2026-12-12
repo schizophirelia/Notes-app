@@ -117,6 +117,10 @@ abstract final class AppIcons {
   static const inbox = IconData(0xe4aa, fontFamily: 'PhosphorRegular'); // tray
   static const download = IconData(0xe20c, fontFamily: 'PhosphorRegular'); // downloadSimple
   static const snip = IconData(0xeae0, fontFamily: 'PhosphorRegular'); // scissors
+  static const penSettings = IconData(0xe432, fontFamily: 'PhosphorRegular'); // sliders
+  static const inboxNew = IconData(0xe010, fontFamily: 'PhosphorRegular'); // trayArrowDown
+  static const touchDraws = IconData(0xec90, fontFamily: 'PhosphorRegular'); // handTap
+  static const openOut = IconData(0xe5de, fontFamily: 'PhosphorRegular'); // arrowSquareOut
 
   // Claude
   static const claude = IconData(0xe6a2, fontFamily: 'PhosphorFill'); // sparkle

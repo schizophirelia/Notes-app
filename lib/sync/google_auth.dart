@@ -2,8 +2,9 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 import 'drive_api.dart';
 
-/// Google sign-in for Drive sync on the tablet. Asks only for drive.file,
-/// so the app can see the files it made and nothing else in Drive.
+/// Google sign-in for Drive on the tablet. Sync asks only for drive.file, so
+/// it sees the files the app made. Read access to the rest of Drive is asked
+/// for separately, the first time PDFs from Claude are opened in the app.
 class GoogleAuth {
   GoogleAuth._();
   static final GoogleAuth instance = GoogleAuth._();
@@ -22,6 +23,14 @@ class GoogleAuth {
     _ready = true;
   }
 
+  static DriveError _explain(GoogleSignInException e) => DriveError(switch (e.code) {
+        GoogleSignInExceptionCode.canceled =>
+          'Sign-in was cancelled. If you did pick an account, the Google Cloud setup may not match this app yet.',
+        GoogleSignInExceptionCode.clientConfigurationError =>
+          'Google sign-in is not set up correctly for this app (check the Android client and SHA-1).',
+        _ => 'Google sign-in failed: ${e.description ?? e.code.name}',
+      });
+
   /// Interactive sign-in from a button press. Returns the account email.
   Future<String> signIn() async {
     await _init();
@@ -32,13 +41,35 @@ class GoogleAuth {
       _token = authz.accessToken;
       return acc.email;
     } on GoogleSignInException catch (e) {
-      throw DriveError(switch (e.code) {
-        GoogleSignInExceptionCode.canceled =>
-          'Sign-in was cancelled. If you did pick an account, the Google Cloud setup may not match this app yet.',
-        GoogleSignInExceptionCode.clientConfigurationError =>
-          'Google sign-in is not set up correctly for this app (check the Android client and SHA-1).',
-        _ => 'Google sign-in failed: ${e.description ?? e.code.name}',
-      });
+      throw _explain(e);
+    }
+  }
+
+  static const _inboxScopes = [kDriveScope, kDriveReadScope];
+  String? _readToken;
+
+  /// A token that can read the PDFs Claude puts in "Notes Inbox".
+  /// With [interactive], Google's sign-in and "allow" screens show when needed
+  /// (only from a button press); otherwise it fails quietly.
+  Future<String> inboxToken({bool refresh = false, bool interactive = false}) async {
+    await _init();
+    if (refresh && _readToken != null) {
+      await GoogleSignIn.instance.authorizationClient.clearAuthorizationToken(accessToken: _readToken!);
+      _readToken = null;
+    }
+    if (_readToken != null) return _readToken!;
+    try {
+      _account ??= await GoogleSignIn.instance.attemptLightweightAuthentication();
+      if (_account == null && interactive) {
+        _account = await GoogleSignIn.instance.authenticate(scopeHint: _inboxScopes);
+      }
+      final client = _account?.authorizationClient ?? GoogleSignIn.instance.authorizationClient;
+      var authz = await client.authorizationForScopes(_inboxScopes);
+      if (authz == null && interactive) authz = await client.authorizeScopes(_inboxScopes);
+      if (authz == null) throw DriveError('Connect Google Drive to see PDFs from Claude.', status: 401);
+      return _readToken = authz.accessToken;
+    } on GoogleSignInException catch (e) {
+      throw _explain(e);
     }
   }
 
@@ -59,6 +90,7 @@ class GoogleAuth {
 
   Future<void> signOut() async {
     _token = null;
+    _readToken = null;
     _account = null;
     if (_ready) await GoogleSignIn.instance.disconnect();
   }

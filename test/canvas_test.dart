@@ -20,7 +20,19 @@ void main() {
     final canvas = tester.getRect(find.byType(NotebookScreen));
     final start = canvas.topLeft + const Offset(300, 400);
 
-    // Finger draws until a pen shows up (stylus-only is off by default)
+    // Pen only by default: a finger scrolls and leaves no ink...
+    final f0 = await tester.startGesture(start + const Offset(0, 200), kind: PointerDeviceKind.touch);
+    await f0.moveBy(const Offset(100, 0));
+    await f0.moveBy(const Offset(100, 0));
+    await f0.up();
+    await tester.pump();
+    expect(nb.pages.first.strokes, isEmpty);
+    await tester.pump(const Duration(milliseconds: 300));
+    // ...and, on a device that never saw a pen, says how to let fingers draw.
+    expect(find.text('Let fingers draw'), findsOneWidget);
+    await tester.tap(find.text('Let fingers draw'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Fingers draw too'), findsOneWidget);
     final f = await tester.startGesture(start + const Offset(0, 200), kind: PointerDeviceKind.touch);
     await f.moveBy(const Offset(100, 0));
     await f.moveBy(const Offset(100, 0));
@@ -36,7 +48,6 @@ void main() {
     await g.up();
     await tester.pump();
     expect(nb.pages.first.strokes.length, 2);
-    expect(find.textContaining('Pen found'), findsOneWidget);
 
     // Lasso around the first stroke
     await tester.tap(find.byTooltip('Lasso select'));
@@ -85,8 +96,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: NotebookScreen(notebook: nb, store: store)));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('Fingers draw too'));
-    await tester.pump();
+    expect(find.byTooltip('Pen only: fingers scroll and zoom'), findsOneWidget);
     final centre = tester.getCenter(find.byType(NotebookScreen));
 
     // Finger drag up by ~one page: scrolls, does not draw.

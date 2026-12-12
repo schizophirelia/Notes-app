@@ -6,6 +6,15 @@ import 'package:http/http.dart' as http;
 /// Google Drive scope that only reaches files this app created.
 const kDriveScope = 'https://www.googleapis.com/auth/drive.file';
 
+/// Read-only Drive access, asked for only when PDFs from Claude are opened in
+/// the app: Claude puts those files in Drive itself, so drive.file (which only
+/// reaches files this app made) can't see them.
+const kDriveReadScope = 'https://www.googleapis.com/auth/drive.readonly';
+
+/// The Drive folder Claude puts PDFs in for the tablet.
+const kInboxFolderName = 'Notes Inbox';
+const kInboxFolderId = '1bUg8LEdPD3LP-13z5R-6qy5_77zTTL8M';
+
 /// Name of the Drive folder that holds the synced notes.
 const kSyncFolderName = 'Notes sync';
 
@@ -28,11 +37,12 @@ class DriveError implements Exception {
 }
 
 class DriveFile {
-  DriveFile(this.id, this.name, this.props, this.modified);
+  DriveFile(this.id, this.name, this.props, this.modified, {this.size});
   final String id;
   final String name;
   final Map<String, String> props;
   final DateTime? modified;
+  final int? size;
 
   String? get key => props['key'];
 
@@ -41,6 +51,7 @@ class DriveFile {
         (j['name'] as String?) ?? '',
         ((j['appProperties'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
         DateTime.tryParse((j['modifiedTime'] as String?) ?? ''),
+        size: int.tryParse('${j['size'] ?? ''}'),
       );
 }
 
@@ -55,7 +66,7 @@ class DriveApi {
 
   static const _api = 'https://www.googleapis.com/drive/v3';
   static const _upload = 'https://www.googleapis.com/upload/drive/v3';
-  static const _fields = 'id,name,appProperties,modifiedTime';
+  static const _fields = 'id,name,appProperties,modifiedTime,size';
 
   Future<http.Response> _send(String method, Uri url, {Map<String, String>? headers, Object? body}) async {
     for (var attempt = 0; attempt < 2; attempt++) {
@@ -122,6 +133,21 @@ class DriveApi {
           'appProperties': {'notesApp': 'root'},
         }));
     return (jsonDecode(res.body) as Map)['id'] as String;
+  }
+
+  /// The "Notes Inbox" folder Claude puts PDFs in. Needs [kDriveReadScope].
+  Future<String> findInbox() async {
+    final found = await list("mimeType='application/vnd.google-apps.folder' and trashed=false and "
+        "name='$kInboxFolderName'");
+    if (found.isEmpty) return kInboxFolderId;
+    return (found.where((f) => f.id == kInboxFolderId).firstOrNull ?? found.first).id;
+  }
+
+  /// PDFs directly inside [folderId], newest first.
+  Future<List<DriveFile>> pdfsIn(String folderId) async {
+    final files = await list("'$folderId' in parents and mimeType='application/pdf' and trashed=false");
+    files.sort((a, b) => (b.modified ?? DateTime(0)).compareTo(a.modified ?? DateTime(0)));
+    return files;
   }
 
   /// Files directly inside [folderId].

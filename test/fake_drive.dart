@@ -18,10 +18,34 @@ class FakeDrive {
 
   bool _match(Map<String, dynamic> f, String q) {
     if (f['trashed'] == true) return false;
+    final mime = RegExp(r"mimeType='([^']+)'").firstMatch(q);
+    if (mime != null && f['mimeType'] != mime.group(1)) return false;
+    final name = RegExp(r"(?:^| )name='([^']+)'").firstMatch(q);
+    if (name != null && f['name'] != name.group(1)) return false;
     final parent = RegExp(r"'([^']+)' in parents").firstMatch(q);
-    if (parent != null) return (f['parents'] as List).contains(parent.group(1));
-    if (q.contains("value='root'")) return (f['appProperties'] as Map)['notesApp'] == 'root';
-    return false;
+    if (parent != null) return ((f['parents'] as List?) ?? const []).contains(parent.group(1));
+    if (q.contains("value='root'")) return (f['appProperties'] as Map?)?['notesApp'] == 'root';
+    return name != null;
+  }
+
+  /// Puts a PDF in a folder, the way Claude's Drive connector does.
+  String addPdf(String folder, String name, List<int> bytes, {DateTime? modified}) {
+    final id = 'p${_n++}';
+    files[id] = {
+      'name': name,
+      'mimeType': 'application/pdf',
+      'parents': [folder],
+      'content': bytes,
+      'appProperties': <String, dynamic>{},
+      'modifiedTime': (modified ?? DateTime.now()).toUtc().toIso8601String(),
+    };
+    return id;
+  }
+
+  String addFolder(String name, {String? id}) {
+    final fid = id ?? 'd${_n++}';
+    files[fid] = {'name': name, 'mimeType': 'application/vnd.google-apps.folder', 'parents': <String>[]};
+    return fid;
   }
 
   Map<String, dynamic> _multipart(http.Request r) {
@@ -45,7 +69,13 @@ class FakeDrive {
       final q = r.url.queryParameters['q']!;
       final hits = [
         for (final e in files.entries)
-          if (_match(e.value, q)) {'id': e.key, 'name': e.value['name'], 'appProperties': e.value['appProperties']}
+          if (_match(e.value, q))
+            {
+              'id': e.key,
+              'name': e.value['name'],
+              'appProperties': e.value['appProperties'],
+              if (e.value['modifiedTime'] != null) 'modifiedTime': e.value['modifiedTime'],
+            }
       ];
       return http.Response(jsonEncode({'files': hits}), 200);
     }

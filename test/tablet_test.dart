@@ -42,17 +42,84 @@ void main() {
     await drag(tester, mid + const Offset(0, 120), PointerDeviceKind.touch);
     expect(nb.pages.first.strokes.length, 1);
 
-    // Later, a finger only scrolls (pen-only switched on by itself)...
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+    // Later, a finger only scrolls (pen only is the default)...
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 700)));
     await drag(tester, mid + const Offset(0, 120), PointerDeviceKind.touch);
     expect(nb.pages.first.strokes.length, 1);
 
-    // ...until the person turns finger drawing back on.
-    await tester.tap(find.byTooltip('Stylus only: fingers pan'));
+    // ...until the person turns finger drawing on.
+    await tester.tap(find.byTooltip('Pen only: fingers scroll and zoom'));
     await tester.pump();
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 700)));
     await drag(tester, mid + const Offset(0, 200), PointerDeviceKind.touch);
     expect(nb.pages.first.strokes.length, 2);
+
+    // Even then, the side of a hand (a big contact) never draws.
+    final palm = await tester.createGesture(kind: PointerDeviceKind.touch, pointer: 99);
+    await palm.downWithCustomEvent(
+        mid + const Offset(0, 300),
+        PointerDownEvent(
+            position: mid + const Offset(0, 300), kind: PointerDeviceKind.touch, pointer: 99, radiusMajor: 160));
+    await palm.moveBy(const Offset(80, 0));
+    await palm.up();
+    await tester.pump();
+    expect(nb.pages.first.strokes.length, 2);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('a hand already on the glass stops moving the page when the pen comes down', (tester) async {
+    final nb = Notebook(title: 'Hand first');
+    await openNotebook(tester, nb);
+    final mid = tester.getCenter(find.byType(NotebookScreen));
+    final state = tester.state(find.byType(NotebookScreen));
+    final c = (state as dynamic).c as NotebookController;
+    expect(c.stylusOnly, isTrue);
+
+    final page = find.byKey(ValueKey(nb.pages.first.id));
+    final top = tester.getTopLeft(page);
+    final hand = await tester.startGesture(mid + const Offset(100, 200), kind: PointerDeviceKind.touch, pointer: 7);
+    await hand.moveBy(const Offset(0, -30));
+    await tester.pump();
+    expect(tester.getTopLeft(page), isNot(top), reason: 'before the pen, the hand scrolls');
+    final pen = await tester.startGesture(mid, kind: PointerDeviceKind.stylus, pointer: 8);
+    final scrolledTo = tester.getTopLeft(find.byKey(ValueKey(nb.pages.first.id)));
+    for (var i = 1; i <= 6; i++) {
+      await hand.moveBy(const Offset(0, -40));
+      await pen.moveBy(const Offset(18, 3));
+      await tester.pump();
+    }
+    expect(tester.getTopLeft(find.byKey(ValueKey(nb.pages.first.id))), scrolledTo);
+    await pen.up();
+    await hand.up();
+    await tester.pump();
+    expect(nb.pages.first.strokes.length, 1);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('two-finger tap undoes, three-finger tap redoes', (tester) async {
+    final nb = Notebook(title: 'Taps');
+    await openNotebook(tester, nb);
+    final mid = tester.getCenter(find.byType(NotebookScreen));
+    await drag(tester, mid, PointerDeviceKind.stylus);
+    expect(nb.pages.first.strokes.length, 1);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 700)));
+
+    Future<void> tap(int fingers) async {
+      final gs = [
+        for (var i = 0; i < fingers; i++)
+          await tester.startGesture(mid + Offset(i * 60.0, 200), kind: PointerDeviceKind.touch, pointer: 20 + i)
+      ];
+      for (final g in gs) {
+        await g.up();
+      }
+      await tester.pump();
+    }
+
+    await tap(2);
+    expect(nb.pages.first.strokes, isEmpty);
+    expect(find.text('Undo'), findsOneWidget);
+    await tap(3);
+    expect(nb.pages.first.strokes.length, 1);
     await tester.pump(const Duration(seconds: 5));
   });
 

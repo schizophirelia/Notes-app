@@ -212,6 +212,28 @@ class _NotebookScreenState extends State<NotebookScreen> {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(msg)));
 
+  /// Fingers only scroll by default. Shown once when a finger tries to
+  /// write on a device where the pen was never used.
+  void _fingerHint() => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(
+      content: const Text('Only the pen writes. Fingers scroll and zoom.'),
+      action: SnackBarAction(label: 'Let fingers draw', onPressed: () {
+        if (c.stylusOnly) c.toggleStylusOnly();
+      }),
+    ));
+
+  /// A small "Undo"/"Redo" pill after a two- or three-finger tap.
+  String? _flashText;
+  Timer? _flashTimer;
+  void _flash(String text) {
+    _flashTimer?.cancel();
+    setState(() => _flashText = text);
+    _flashTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => _flashText = null);
+    });
+  }
+
   InkRecognizer? get _reader => _recognizer ??= inkRecognizerFactory();
 
   Future<void> _toText() async {
@@ -260,7 +282,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
     final nb = await widget.store.loadNotebook(l.notebookId!);
     if (!mounted) return;
     if (nb == null) return _toast('That notebook was deleted.');
-    await Navigator.of(context).push(MaterialPageRoute<void>(
+    await Navigator.of(context).push(NotebookRoute<void>(
       builder: (_) => NotebookScreen(notebook: nb, store: widget.store, initialPageId: l.pageId),
     ));
   }
@@ -295,7 +317,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
     await c.flush();
     final other = await widget.store.loadNotebook(id);
     if (other == null || !mounted) return;
-    await Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
+    await Navigator.of(context).pushReplacement(NotebookRoute<void>(
       builder: (_) => SplitScreen(store: widget.store, left: c.notebook, right: other),
     ));
   }
@@ -314,6 +336,12 @@ class _NotebookScreenState extends State<NotebookScreen> {
         await _splitScreen();
       case 'audio':
         setState(() => _audioOpen = !_audioOpen);
+      case 'timer':
+        setState(() => _timerOpen = true);
+      case 'study':
+        await _study();
+      case 'design':
+        await _editDesign();
       case 'view:scroll':
         c.setViewMode(ViewMode.scroll);
       case 'view:twoUp':
@@ -413,6 +441,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
     _audioCtl?.dispose();
     _recognizer?.dispose();
     _timer.dispose();
+    _flashTimer?.cancel();
     c.dispose();
     super.dispose();
   }
@@ -458,62 +487,44 @@ class _NotebookScreenState extends State<NotebookScreen> {
                 ),
               ]),
               actions: [
+                IconButton(tooltip: 'Undo', onPressed: c.canUndo ? c.undo : null, icon: Icon(AppIcons.undo)),
+                IconButton(tooltip: 'Redo', onPressed: c.canRedo ? c.redo : null, icon: Icon(AppIcons.redo)),
+                const SizedBox(width: 4),
+                _PenOnlyToggle(c: c, compact: compact),
+                const SizedBox(width: 4),
+                ListenableBuilder(
+                  listenable: _timer,
+                  builder: (context, _) => _timer.running || _timerOpen
+                      ? TextButton.icon(
+                          onPressed: () => setState(() => _timerOpen = !_timerOpen),
+                          icon: Icon(_timer.onBreak ? AppIcons.hourglass : AppIcons.timer, size: 20),
+                          label: Text(_timer.label,
+                              style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()])),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                if (_recording || _audioOpen)
+                  IconButton(
+                    tooltip: _recording ? 'Recording…' : 'Audio',
+                    isSelected: true,
+                    onPressed: () => setState(() => _audioOpen = !_audioOpen),
+                    icon: Icon(_recording ? AppIcons.micOn : AppIcons.mic,
+                        color: _recording ? context.pal.danger : null),
+                  ),
+                if (deck.isNotEmpty && !compact)
+                  IconButton(
+                    tooltip: 'Study: $due due of ${deck.length}',
+                    onPressed: _study,
+                    icon: Badge(isLabelVisible: due > 0, label: Text('$due'), child: Icon(AppIcons.study)),
+                  ),
                 IconButton(
                     tooltip: 'Ask Claude',
                     isSelected: _askOpen,
                     onPressed: () => setState(() => _askOpen = !_askOpen),
                     icon: Icon(AppIcons.claudeLine),
                     selectedIcon: Icon(AppIcons.claude, color: const Color(NotebookAi.claudeInk))),
-                IconButton(tooltip: 'Undo', onPressed: c.canUndo ? c.undo : null, icon: Icon(AppIcons.undo)),
-                IconButton(tooltip: 'Redo', onPressed: c.canRedo ? c.redo : null, icon: Icon(AppIcons.redo)),
-                if (!compact) ...[
-                  const SizedBox(width: 4),
-                  IconButton(
-                    tooltip: c.stylusOnly ? 'Stylus only: fingers pan' : 'Fingers draw too',
-                    isSelected: c.stylusOnly,
-                    onPressed: c.toggleStylusOnly,
-                    icon: Icon(AppIcons.fingersDraw),
-                    selectedIcon: Icon(AppIcons.stylusOnly),
-                  ),
-                  ListenableBuilder(
-                    listenable: _timer,
-                    builder: (context, _) => _timer.running || _timerOpen
-                        ? TextButton.icon(
-                            onPressed: () => setState(() => _timerOpen = !_timerOpen),
-                            icon: Icon(_timer.onBreak ? AppIcons.hourglass : AppIcons.timer, size: 20),
-                            label: Text(_timer.label,
-                                style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()])),
-                          )
-                        : IconButton(
-                            tooltip: 'Study timer',
-                            onPressed: () => setState(() => _timerOpen = true),
-                            icon: Icon(AppIcons.timer)),
-                  ),
-                  IconButton(
-                    tooltip: _recording ? 'Recording…' : 'Record audio',
-                    isSelected: _audioOpen || _recording,
-                    onPressed: () => setState(() => _audioOpen = !_audioOpen),
-                    icon: Icon(_recording ? AppIcons.micOn : AppIcons.mic,
-                        color: _recording ? context.pal.danger : null),
-                  ),
-                  IconButton(
-                    tooltip: deck.isEmpty ? 'Study flashcards' : 'Study: $due due of ${deck.length}',
-                    onPressed: _study,
-                    icon: Badge(
-                      isLabelVisible: due > 0,
-                      label: Text('$due'),
-                      child: Icon(AppIcons.study),
-                    ),
-                  ),
-                ],
                 _InsertMenu(onSelected: _insert),
-                if (!compact)
-                  IconButton(
-                      tooltip: 'Export or share PDF',
-                      onPressed: () => showExportDialog(context, c),
-                      icon: Icon(AppIcons.share)),
-                IconButton(tooltip: 'Cover and paper', onPressed: _editDesign, icon: Icon(AppIcons.design)),
-                _PageMenu(c: c, onMore: _more, compact: compact, audioOpen: _audioOpen),
+                _PageMenu(c: c, onMore: _more, compact: compact, audioOpen: _audioOpen, due: due, cards: deck.length),
                 const SizedBox(width: 6),
               ],
             ),
@@ -553,8 +564,8 @@ class _NotebookScreenState extends State<NotebookScreen> {
                       onVisiblePage: (i) => setState(() => _visiblePage = i),
                       onOpenLink: _openLink,
                       onAudioTap: (st) => _audioCtl?.playStroke(st),
-                      onPenDetected: () =>
-                          _toast('Pen found. Fingers now scroll and zoom, so your palm can rest on the screen.'),
+                      onFingerScroll: _fingerHint,
+                      onTapGesture: _flash,
                     ),
                   ),
                   Positioned.fill(
@@ -584,6 +595,31 @@ class _NotebookScreenState extends State<NotebookScreen> {
                     ),
                   if (c.notebook.whiteboard)
                     Positioned(right: 16, bottom: 90, child: _Minimap(c: c, assetsDir: _assets)),
+                  Positioned(
+                    top: 0,
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: AnimatedOpacity(
+                          opacity: _flashText == null ? 0 : 1,
+                          duration: const Duration(milliseconds: 160),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                            decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.72), borderRadius: BorderRadius.circular(22)),
+                            child: Row(mainAxisSize: MainAxisSize.min, children: [
+                              Icon(_flashText == 'Redo' ? AppIcons.redo : AppIcons.undo, color: Colors.white, size: 18),
+                              const SizedBox(width: 8),
+                              Text(_flashText ?? '',
+                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                            ]),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                   if (_timerOpen)
                     Positioned(
                       top: 72,
@@ -608,6 +644,43 @@ class _NotebookScreenState extends State<NotebookScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+/// The pen-only switch in the top bar. It says in words whether fingers
+/// write, so it is never a mystery why a finger only scrolls.
+class _PenOnlyToggle extends StatelessWidget {
+  const _PenOnlyToggle({required this.c, this.compact = false});
+  final NotebookController c;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final on = c.stylusOnly;
+    final fg = on ? scheme.onPrimaryContainer : context.pal.body;
+    return Tooltip(
+      message: on ? 'Pen only: fingers scroll and zoom' : 'Fingers draw too',
+      child: Material(
+        color: on ? scheme.primaryContainer : Colors.transparent,
+        shape: StadiumBorder(side: BorderSide(color: on ? Colors.transparent : context.pal.border)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: c.toggleStylusOnly,
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 12, vertical: 7),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(on ? AppIcons.stylusOnly : AppIcons.touchDraws, size: 18, color: fg),
+              if (!compact) ...[
+                const SizedBox(width: 6),
+                Text(on ? 'Pen only' : 'Touch draws',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: fg)),
+              ],
+            ]),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1011,55 +1084,25 @@ class _Toolbar extends StatelessWidget {
                   ),
                 ),
               ),
-            if (!hasSel)
-              action(c.presets.contains(c.currentPen) ? AppIcons.bookmarked : AppIcons.bookmark, 'Save this pen',
-                  c.savePreset),
           ],
-          if (c.tool == Tool.pen || (hasSel && c.tool == Tool.lasso)) ...[
+          if ((c.tool == Tool.pen || hl) && !hasSel) _PenSettings(c: c),
+          if (hasSel && c.tool == Tool.lasso) ...[
             sep(),
-            for (final (st, icon, tip) in [
-              (StrokeTool.pen, AppIcons.ballpoint, 'Ballpoint pen'),
-              (StrokeTool.fountain, AppIcons.fountain, 'Fountain pen'),
-              (StrokeTool.pencil, AppIcons.pencil, 'Pencil'),
-            ])
-              IconButton(
-                tooltip: hasSel ? 'Make selection: $tip' : tip,
-                isSelected: !hasSel && c.penStyle == st,
+            MenuAnchor(
+              style: _menuStyle,
+              menuChildren: [
+                for (final (st, icon, tip) in _penStyles)
+                  _item('Make selection: $tip', icon, () => c.setPenStyle(st)),
+              ],
+              builder: (context, ctl, _) => IconButton(
+                tooltip: 'Pen type for selection',
                 visualDensity: VisualDensity.compact,
-                onPressed: () => c.setPenStyle(st),
-                icon: Icon(icon, size: 20),
+                onPressed: () => ctl.isOpen ? ctl.close() : ctl.open(),
+                icon: Icon(AppIcons.fountain, size: 20),
               ),
-          ],
-          if (hasSel) ...[
+            ),
             action(AppIcons.minus, 'Thinner', () => c.scaleSelectionWidth(0.75)),
             action(AppIcons.add, 'Thicker', () => c.scaleSelectionWidth(1.33)),
-          ],
-          if (c.tool == Tool.pen) ...[
-            IconButton(
-              tooltip: const ['Smoothing: off', 'Smoothing: light', 'Smoothing: strong'][c.smoothing],
-              isSelected: c.smoothing > 0,
-              visualDensity: VisualDensity.compact,
-              onPressed: c.cycleSmoothing,
-              icon: Badge(
-                isLabelVisible: c.smoothing == 2,
-                label: const Text('2'),
-                child: Icon(AppIcons.smoothing, size: 20),
-              ),
-            ),
-            IconButton(
-              tooltip: c.shapeSnap ? 'Shapes: hold the pen to snap (on)' : 'Shapes: off',
-              isSelected: c.shapeSnap,
-              visualDensity: VisualDensity.compact,
-              onPressed: c.toggleShapeSnap,
-              icon: Icon(AppIcons.shapes, size: 20),
-            ),
-            IconButton(
-              tooltip: 'Ruler',
-              isSelected: c.rulerOn,
-              visualDensity: VisualDensity.compact,
-              onPressed: c.toggleRuler,
-              icon: Icon(AppIcons.ruler, size: 20),
-            ),
           ],
           if (c.tool == Tool.lasso && !hasSel && c.clipboard != null) ...[
             sep(),
@@ -1100,7 +1143,7 @@ class _Toolbar extends StatelessWidget {
       final cut = items.indexWhere((w) => w is _RowBreak);
       // Portrait tablets (a Lenovo Tab is 800 wide standing up): two rows, so
       // nothing hides off the edge. Wide screens: one row.
-      if (box.maxWidth >= 1000 || cut < 0) {
+      if (box.maxWidth >= 900 || cut < 0) {
         return FloatingBar(child: row([for (final w in items) if (w is! _RowBreak) w]));
       }
       var second = items.sublist(cut + 1);
@@ -1112,6 +1155,55 @@ class _Toolbar extends StatelessWidget {
         ]),
       );
     });
+  }
+}
+
+const _penStyles = [
+  (StrokeTool.pen, AppIcons.ballpoint, 'Ballpoint pen'),
+  (StrokeTool.fountain, AppIcons.fountain, 'Fountain pen'),
+  (StrokeTool.pencil, AppIcons.pencil, 'Pencil'),
+];
+
+/// One button for everything about the pen that isn't colour or width:
+/// pen type, smoothing, shape snapping, the ruler and saving the pen.
+class _PenSettings extends StatelessWidget {
+  const _PenSettings({required this.c});
+  final NotebookController c;
+
+  @override
+  Widget build(BuildContext context) {
+    final hl = c.tool == Tool.highlighter;
+    final current = _penStyles.firstWhere((p) => p.$1 == c.penStyle, orElse: () => _penStyles.first);
+    final saved = c.presets.contains(c.currentPen);
+    return MenuAnchor(
+      style: _menuStyle,
+      menuChildren: [
+        if (!hl) ...[
+          for (final (st, icon, tip) in _penStyles)
+            _item(tip, icon, () => c.setPenStyle(st), checked: c.penStyle == st),
+          const Divider(height: 12),
+          for (final (i, label) in const [(0, 'Smoothing: off'), (1, 'Smoothing: light'), (2, 'Smoothing: strong')])
+            _item(label, AppIcons.smoothing, () {
+              while (c.smoothing != i) {
+                c.cycleSmoothing();
+              }
+            }, checked: c.smoothing == i),
+          const Divider(height: 12),
+          _item('Snap shapes (hold the pen)', AppIcons.shapes, c.toggleShapeSnap, checked: c.shapeSnap),
+        ],
+        _item('Ruler', AppIcons.ruler, c.toggleRuler, checked: c.rulerOn),
+        const Divider(height: 12),
+        _item(saved ? 'Saved to your pens' : 'Save this pen', saved ? AppIcons.bookmarked : AppIcons.bookmark,
+            saved ? null : c.savePreset),
+      ],
+      builder: (context, ctl, _) => IconButton(
+        tooltip: 'Pen settings',
+        visualDensity: VisualDensity.compact,
+        isSelected: ctl.isOpen,
+        onPressed: () => ctl.isOpen ? ctl.close() : ctl.open(),
+        icon: Icon(hl ? AppIcons.penSettings : current.$2, size: 20),
+      ),
+    );
   }
 }
 
@@ -1412,93 +1504,156 @@ class _InsertMenu extends StatelessWidget {
 }
 
 class _PageMenu extends StatelessWidget {
-  const _PageMenu({required this.c, required this.onMore, this.compact = false, this.audioOpen = false});
+  const _PageMenu(
+      {required this.c, required this.onMore, this.compact = false, this.audioOpen = false, this.due = 0, this.cards = 0});
   final NotebookController c;
   final ValueChanged<String> onMore;
   final bool compact, audioOpen;
+  final int due, cards;
+
+  static const paperColors = [
+    (0xFFFFFFFF, 'White'),
+    (0xFFFBF6E9, 'Cream'),
+    (0xFFF1F4F8, 'Cool gray'),
+    (0xFFEFF6EC, 'Soft green'),
+    (0xFF23262D, 'Charcoal'),
+    (0xFF1C2A3A, 'Navy'),
+  ];
+
+  Future<void> _page(BuildContext context, String v) async {
+    final i = c.pageIndex;
+    switch (v) {
+      case 'title':
+        final t = await askText(context, title: 'Page title', initial: c.page.title, hint: 'Shown in the outline');
+        if (t != null) c.setPageTitle(i, t);
+      case 'bookmark':
+        c.toggleBookmark(i);
+      case 'layout':
+        final p = await showLayoutPicker(context,
+            title: 'Layout for page ${i + 1}', current: c.page.paper, paperColor: c.page.paperColor);
+        if (p != null) c.setPaper(p);
+      case 'up':
+        c.movePage(i, i - 1);
+        c.goToPage(i - 1);
+      case 'down':
+        c.movePage(i, i + 1);
+        c.goToPage(i + 1);
+      case 'delete':
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('Delete page ${i + 1}?'),
+            content: const Text('You can undo this.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+            ],
+          ),
+        );
+        if (ok == true) c.deletePage();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final i = c.pageIndex, n = c.notebook.pages.length;
-    return PopupMenuButton<String>(
-      tooltip: 'More',
-      onSelected: (v) async {
-        if (v.startsWith('more:')) {
-          onMore(v.substring(5));
-        } else if (v == 'title') {
-          final t = await askText(context, title: 'Page title', initial: c.page.title, hint: 'Shown in the outline');
-          if (t != null) c.setPageTitle(i, t);
-        } else if (v == 'bookmark') {
-          c.toggleBookmark(i);
-        } else if (v == 'layout') {
-          final p = await showLayoutPicker(context,
-              title: 'Layout for page ${i + 1}', current: c.page.paper, paperColor: c.page.paperColor);
-          if (p != null) c.setPaper(p);
-        } else if (v.startsWith('color:')) {
-          c.setPaperColor(int.parse(v.substring(6)));
-        } else if (v == 'up') {
-          c.movePage(i, i - 1);
-          c.goToPage(i - 1);
-        } else if (v == 'down') {
-          c.movePage(i, i + 1);
-          c.goToPage(i + 1);
-        } else if (v == 'delete') {
-          final ok = await showDialog<bool>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: Text('Delete page ${i + 1}?'),
-              content: const Text('You can undo this.'),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+    return MenuAnchor(
+      style: _menuStyle,
+      menuChildren: [
+        _item('Study flashcards', AppIcons.study, () => onMore('study'),
+            trailing: due > 0 ? Badge(label: Text('$due due')) : (cards > 0 ? Text('$cards') : null)),
+        _item('Study timer', AppIcons.timer, () => onMore('timer')),
+        _item(audioOpen ? 'Hide audio' : 'Record audio', AppIcons.mic, () => onMore('audio')),
+        _item('Export or share PDF…', AppIcons.share, () => onMore('export')),
+        _item('Cover and paper…', AppIcons.design, () => onMore('design')),
+        if (!compact) _item('Open another notebook side by side…', AppIcons.split, () => onMore('split')),
+        const Divider(height: 12),
+        SubmenuButton(
+          style: _subStyle,
+          leadingIcon: Icon(AppIcons.ballpoint, size: 20),
+          menuChildren: [
+            _item('Zoom writing window', AppIcons.zoomWindow, () => onMore('zoom'), checked: c.zoomBox != null),
+            _item('Ruler', AppIcons.ruler, () => onMore('ruler'), checked: c.rulerOn),
+            _item('Snap shapes (hold the pen)', AppIcons.shapes, () => onMore('shapes'), checked: c.shapeSnap),
+          ],
+          child: const Text('Writing'),
+        ),
+        SubmenuButton(
+          style: _subStyle,
+          leadingIcon: Icon(AppIcons.bookMode, size: 20),
+          menuChildren: [
+            for (final (m, label, icon) in [
+              (ViewMode.scroll, 'Scroll', AppIcons.pageRows),
+              (ViewMode.twoUp, 'Two pages side by side', AppIcons.twoPages),
+              (ViewMode.book, 'Book (swipe to turn pages)', AppIcons.bookMode),
+            ])
+              _item(label, icon, () => onMore('view:${m.name}'), checked: c.viewMode == m),
+            const Divider(height: 12),
+            _item('All pages at a glance…', AppIcons.pageGrid, () => onMore('grid')),
+          ],
+          child: const Text('View'),
+        ),
+        SubmenuButton(
+          style: _subStyle,
+          leadingIcon: Icon(AppIcons.portrait, size: 20),
+          menuChildren: [
+            _item(c.page.bookmarked ? 'Remove bookmark' : 'Bookmark this page',
+                c.page.bookmarked ? AppIcons.bookmarked : AppIcons.bookmark, () => _page(context, 'bookmark')),
+            _item(c.page.title == null ? 'Add page title (outline)…' : 'Rename page title…', AppIcons.rename,
+                () => _page(context, 'title')),
+            _item('Change layout…', AppIcons.layout, () => _page(context, 'layout')),
+            SubmenuButton(
+              style: _subStyle,
+              leadingIcon: Icon(AppIcons.palette2, size: 20),
+              menuChildren: [
+                for (final (col, name) in paperColors)
+                  MenuItemButton(
+                    style: _subStyle,
+                    leadingIcon: Container(
+                      width: 18,
+                      height: 18,
+                      decoration: BoxDecoration(
+                          color: Color(col),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: context.pal.border)),
+                    ),
+                    trailingIcon: c.page.paperColor == col ? Icon(AppIcons.check, size: 18) : null,
+                    onPressed: () => c.setPaperColor(col),
+                    child: Text('$name paper'),
+                  ),
               ],
+              child: const Text('Paper colour'),
             ),
-          );
-          if (ok == true) c.deletePage();
-        }
-      },
-      itemBuilder: (_) => [
-        if (compact) ...[
-          const PopupMenuItem(value: 'more:export', child: Text('Export or share PDF…')),
-          PopupMenuItem(value: 'more:audio', child: Text(audioOpen ? 'Hide audio' : 'Record audio')),
-        ],
-        CheckedPopupMenuItem(value: 'more:zoom', checked: c.zoomBox != null, child: const Text('Zoom writing window')),
-        CheckedPopupMenuItem(value: 'more:ruler', checked: c.rulerOn, child: const Text('Ruler')),
-        CheckedPopupMenuItem(
-            value: 'more:shapes', checked: c.shapeSnap, child: const Text('Snap shapes (hold the pen)')),
-        if (!compact) const PopupMenuItem(value: 'more:split', child: Text('Open another notebook side by side…')),
-        const PopupMenuDivider(),
-        for (final (m, label) in const [
-          (ViewMode.scroll, 'View: scroll'),
-          (ViewMode.twoUp, 'View: two pages side by side'),
-          (ViewMode.book, 'View: book (swipe to turn pages)'),
-        ])
-          CheckedPopupMenuItem(value: 'more:view:${m.name}', checked: c.viewMode == m, child: Text(label)),
-        const PopupMenuItem(value: 'more:grid', child: Text('All pages at a glance…')),
-        const PopupMenuDivider(),
-        PopupMenuItem(enabled: false, child: Text('Page ${i + 1}')),
-        PopupMenuItem(value: 'bookmark', child: Text(c.page.bookmarked ? 'Remove bookmark' : 'Bookmark this page')),
-        PopupMenuItem(
-            value: 'title', child: Text(c.page.title == null ? 'Add page title (outline)…' : 'Rename page title…')),
-        const PopupMenuItem(value: 'layout', child: Text('Change layout…')),
-        const PopupMenuDivider(),
-        for (final (col, name) in const [
-          (0xFFFFFFFF, 'White'),
-          (0xFFFBF6E9, 'Cream'),
-          (0xFFF1F4F8, 'Cool gray'),
-          (0xFFEFF6EC, 'Soft green'),
-          (0xFF23262D, 'Charcoal'),
-          (0xFF1C2A3A, 'Navy'),
-        ])
-          CheckedPopupMenuItem(value: 'color:$col', checked: c.page.paperColor == col, child: Text('$name paper')),
-        const PopupMenuDivider(),
-        PopupMenuItem(value: 'up', enabled: i > 0, child: const Text('Move page up')),
-        PopupMenuItem(value: 'down', enabled: i < n - 1, child: const Text('Move page down')),
-        const PopupMenuItem(value: 'delete', child: Text('Delete page')),
+            const Divider(height: 12),
+            _item('Move page up', AppIcons.pageUp, i > 0 ? () => _page(context, 'up') : null),
+            _item('Move page down', AppIcons.pageDown, i < n - 1 ? () => _page(context, 'down') : null),
+            _item('Delete page', AppIcons.delete, () => _page(context, 'delete')),
+          ],
+          child: Text('Page ${i + 1}'),
+        ),
       ],
+      builder: (context, ctl, _) => IconButton(
+        tooltip: 'More',
+        onPressed: () => ctl.isOpen ? ctl.close() : ctl.open(),
+        icon: Badge(isLabelVisible: due > 0 && compact, smallSize: 8, child: Icon(AppIcons.more)),
+      ),
     );
   }
 }
+
+const _menuStyle = MenuStyle(padding: WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 8)));
+final _subStyle = MenuItemButton.styleFrom(
+  minimumSize: const Size(220, 46),
+  padding: const EdgeInsets.symmetric(horizontal: 16),
+);
+
+Widget _item(String label, IconData icon, VoidCallback? onTap, {bool? checked, Widget? trailing}) => MenuItemButton(
+      style: _subStyle,
+      leadingIcon: Icon(icon, size: 20),
+      trailingIcon: checked == true ? Icon(AppIcons.check, size: 18) : trailing,
+      onPressed: onTap,
+      child: Text(label),
+    );
 
 /// Pomodoro timer card with today's and total study time for this notebook.
 class _TimerCard extends StatelessWidget {

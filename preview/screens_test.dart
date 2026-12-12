@@ -30,6 +30,8 @@ import 'package:study_app/widgets/designs.dart';
 import 'package:study_app/widgets/tool_glyph.dart';
 import 'package:study_app/sync/drive_api.dart';
 import 'package:study_app/sync/drive_sync.dart';
+import 'package:study_app/sync/drive_inbox.dart';
+import 'package:study_app/screens/inbox_sheet.dart';
 
 import '../test/fake_drive.dart';
 
@@ -467,14 +469,18 @@ void main() {
 
   testWidgets('audio, ruler and zoom writing', (tester) async {
     await openNotebook(tester, bio);
-    await tester.tap(find.byTooltip('Record audio'));
+    await tester.tap(find.byTooltip('More'));
     await settle(tester);
-    await tester.tap(find.byTooltip('Ruler'));
+    await tester.tap(find.text('Record audio'));
+    await settle(tester);
+    await tester.tap(find.byTooltip('Pen settings'));
+    await settle(tester);
+    await tester.tap(find.text('Ruler'));
     await settle(tester);
     await tester.tap(find.byTooltip('More'));
     await settle(tester);
-    await tester.ensureVisible(find.text('Zoom writing window'));
-    await tester.pump();
+    await tester.tap(find.text('Writing'));
+    await settle(tester);
     await tester.tap(find.text('Zoom writing window'));
     await settle(tester);
     await expectLater(find.byType(NotebookScreen), matchesGoldenFile('out/13_audio_ruler_zoom.png'));
@@ -634,7 +640,9 @@ void main() {
     nb.studyLog[dayKey(DateTime.now())] = 75;
     await tester.runAsync(() => saved(nb));
     await openOnLenovo(tester, nb);
-    await tester.tap(find.byTooltip('Study timer'));
+    await tester.tap(find.byTooltip('More'));
+    await settle(tester);
+    await tester.tap(find.text('Study timer'));
     await settle(tester);
     await expectLater(find.byType(NotebookScreen), matchesGoldenFile('out/21_dark_paper_timer.png'));
   });
@@ -787,6 +795,48 @@ void main() {
     await settle(tester);
     await expectLater(find.byType(NotebookScreen), matchesGoldenFile('out/29_claude_flashcards.png'));
   });
+
+  testWidgets('PDFs from Claude inside the app', (tester) async {
+    final drive = FakeDrive();
+    final folder = drive.addFolder(kInboxFolderName, id: kInboxFolderId);
+    final now = DateTime.now();
+    drive.addPdf(folder, 'Calculus practice sheet 4.pdf', List.filled(480000, 1), modified: now.subtract(const Duration(minutes: 3)));
+    drive.addPdf(folder, 'Biology past paper 2023.pdf', List.filled(2300000, 1), modified: now.subtract(const Duration(hours: 5)));
+    drive.addPdf(folder, 'Spanish verbs worksheet.pdf', List.filled(150000, 1), modified: now.subtract(const Duration(days: 2)));
+    inboxApi = () => DriveApi(drive.token, client: drive.client);
+    inboxConfigured = () => true;
+    await tester.runAsync(() => DriveInbox.setConnected(store, true));
+    await phone(tester, const Size(1600, 1000));
+    await tester
+        .pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: theme(), home: LibraryScreen(store: store)));
+    await settle(tester);
+    await tester.tap(find.text('PDFs from Claude'));
+    await settle(tester);
+    await decodeImages(tester);
+    await settle(tester);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/30_pdfs_from_claude.png'));
+    Navigator.of(tester.element(find.text('Add all 3'))).pop();
+    await settle(tester);
+    await expectLater(find.byType(LibraryScreen), matchesGoldenFile('out/31_library_new_pdfs.png'));
+    await tester.runAsync(() => DriveInbox.setConnected(store, false));
+  });
+
+  testWidgets('notebook top bar and more menu', (tester) async {
+    await openOnLenovo(tester, bio);
+    await tester.tap(find.byTooltip('More'));
+    await settle(tester);
+    await tester.tap(find.text('Page 1'));
+    await settle(tester);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/32_more_menu.png'));
+  });
+
+  testWidgets('pen settings menu', (tester) async {
+    await openOnLenovo(tester, bio);
+    await tester.tap(find.byTooltip('Pen settings'));
+    await settle(tester);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/33_pen_settings.png'));
+  });
+
 }
 
 

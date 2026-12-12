@@ -28,10 +28,14 @@ class Importer {
     return (path: f.path!, title: title);
   }
 
+  /// Stands in for the PDF renderer in tests (pdfx needs a real device).
+  static Future<List<NotePage>> Function(Importer importer, String notebookId, String path)? testRenderer;
+
   /// Renders every page of the PDF into the notebook's assets and returns
   /// one writable page per PDF page.
   Future<List<NotePage>> renderPdf(String notebookId, String path,
       {void Function(int done, int total)? onProgress}) async {
+    if (testRenderer != null) return testRenderer!(this, notebookId, path);
     final doc = await PdfDocument.openFile(path);
     final pages = <NotePage>[];
     try {
@@ -43,7 +47,7 @@ class Importer {
               width: _renderWidth, height: h, format: PdfPageImageFormat.jpeg, quality: 86, backgroundColor: '#FFFFFF');
           if (img == null) continue;
           final name = await store.addAsset(notebookId, img.bytes, 'jpg');
-          pages.add(_pageFor(name, p.width, p.height));
+          pages.add(pageFor(name, p.width, p.height));
         } finally {
           await p.close();
         }
@@ -66,7 +70,7 @@ class Importer {
     final size = await imageSize(bytes);
     final ext = x.path.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
     final name = await store.addAsset(notebookId, bytes, ext);
-    return _pageFor(name, size.width, size.height);
+    return pageFor(name, size.width, size.height);
   }
 
   /// Scans paper with the camera: Google's on-device scanner finds the edges,
@@ -83,7 +87,7 @@ class Importer {
         final bytes = await File(path.replaceFirst('file://', '')).readAsBytes();
         final size = await imageSize(bytes);
         final name = await store.addAsset(notebookId, bytes, 'jpg');
-        pages.add(_pageFor(name, size.width, size.height));
+        pages.add(pageFor(name, size.width, size.height));
       }
       return pages;
     } finally {
@@ -91,7 +95,7 @@ class Importer {
     }
   }
 
-  NotePage _pageFor(String asset, double srcW, double srcH) {
+  NotePage pageFor(String asset, double srcW, double srcH) {
     final h = kPageWidth * srcH / srcW;
     return NotePage(
       width: kPageWidth,

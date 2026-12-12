@@ -255,6 +255,9 @@ class AppTheme {
           backgroundColor: WidgetStatePropertyAll(p.panel),
           surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
           shape: WidgetStatePropertyAll(r16),
+          side: WidgetStatePropertyAll(BorderSide(color: p.border)),
+          elevation: const WidgetStatePropertyAll(6),
+          shadowColor: WidgetStatePropertyAll(p.shadow.withValues(alpha: 0.4)),
         ),
       ),
       dialogTheme: DialogThemeData(
@@ -357,9 +360,33 @@ class FloatingBar extends StatelessWidget {
         border: Border.all(color: p.border),
         boxShadow: p.shadowFor(10),
       ),
-      child: Padding(padding: padding, child: child),
+      // Switching tools grows or shrinks the bar smoothly instead of jumping.
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.centerLeft,
+        child: Padding(padding: padding, child: child),
+      ),
     );
   }
+}
+
+/// Opening a notebook: a quick fade with a slight zoom, like lifting the
+/// cover, instead of a full-screen slide.
+class NotebookRoute<T> extends PageRouteBuilder<T> {
+  NotebookRoute({required WidgetBuilder builder})
+      : super(
+          transitionDuration: const Duration(milliseconds: 260),
+          reverseTransitionDuration: const Duration(milliseconds: 200),
+          pageBuilder: (context, _, __) => builder(context),
+          transitionsBuilder: (context, a, _, child) {
+            final t = CurvedAnimation(parent: a, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+            return FadeTransition(
+              opacity: t,
+              child: ScaleTransition(scale: Tween(begin: 0.965, end: 1.0).animate(t), child: child),
+            );
+          },
+        );
 }
 
 /// Fades and lifts its child in, [delay] after it first appears. Used for

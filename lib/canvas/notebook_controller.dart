@@ -89,8 +89,12 @@ class NotebookController extends ChangeNotifier {
   int highlighterColor = kHighlighterPalette[0];
   double highlighterWidth = 22;
 
-  /// When true only a stylus draws; fingers pan and zoom (palm rejection).
-  bool stylusOnly = false;
+  /// When true only the pen draws; fingers pan and zoom (palm rejection).
+  /// On by default: a hand on the glass never leaves marks.
+  bool stylusOnly = true;
+
+  /// Whether a pen has ever been used in this app (remembered).
+  bool penEverSeen = false;
 
   /// Stroke currently being drawn (not yet on the page).
   Stroke? liveStroke;
@@ -258,10 +262,9 @@ class NotebookController extends ChangeNotifier {
     presets = [for (final j in p['penPresets'] as List? ?? []) PenPreset.fromJson(j as List)];
     shapeSnap = p['shapeSnap'] as bool? ?? true;
     smoothing = (p['smoothing'] as int? ?? 1).clamp(0, 2);
-    if (p['stylusOnly'] case final bool v) {
-      stylusOnly = v;
-      _stylusChosen = true;
-    }
+    // 'penOnly' replaced 'stylusOnly' when pen-only became the default.
+    stylusOnly = p['penOnly'] as bool? ?? true;
+    penEverSeen = p['penSeen'] as bool? ?? false;
     penStyle = StrokeTool.values.asNameMap()[p['penStyle']] ?? StrokeTool.pen;
     if (!penStyle.isInk) penStyle = StrokeTool.pen;
     notifyListeners();
@@ -275,7 +278,8 @@ class NotebookController extends ChangeNotifier {
     p['shapeSnap'] = shapeSnap;
     p['smoothing'] = smoothing;
     p['penStyle'] = penStyle.name;
-    if (_stylusChosen) p['stylusOnly'] = stylusOnly;
+    p['penOnly'] = stylusOnly;
+    p['penSeen'] = penEverSeen;
     await store.savePrefs(p);
   }
 
@@ -455,24 +459,16 @@ class NotebookController extends ChangeNotifier {
 
   void toggleStylusOnly() {
     stylusOnly = !stylusOnly;
-    _stylusChosen = true;
     notifyListeners();
     _savePenPrefs();
   }
 
-  /// Whether the person has picked fingers-draw or pen-only themselves.
-  bool _stylusChosen = false;
-
-  /// Called when this tablet's pen is first seen. Unless the person chose
-  /// otherwise, fingers switch to scroll-and-zoom only (palm rejection).
-  /// Returns true when that switch happened, so the screen can say so.
-  bool penDetected() {
-    if (_stylusChosen || stylusOnly) return false;
-    stylusOnly = true;
-    _stylusChosen = true;
-    notifyListeners();
+  /// Called when a pen is used. Remembers that this device has one, so the
+  /// "fingers only scroll" hint is never shown to pen users.
+  void penDetected() {
+    if (penEverSeen) return;
+    penEverSeen = true;
     _savePenPrefs();
-    return true;
   }
 
   // ---- drawing -----------------------------------------------------------
