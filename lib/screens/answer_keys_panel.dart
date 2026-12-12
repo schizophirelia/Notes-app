@@ -75,11 +75,12 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
     }
   }
 
-  Future<void> _attachFile({AnswerKey? replace}) async {
+  Future<void> _attachFile({AnswerKey? replace, String kind = AnswerKey.kAnswers}) async {
     final f = await answerKeySources.pickFile();
     if (f == null) return;
     await _run(replace == null ? 'Adding "${f.title}"…' : 'Swapping in "${f.title}"…', () async {
-      await AnswerKeys(c.store).attachPdf(c.notebook, f.path, name: f.title, replace: replace);
+      await AnswerKeys(c.store)
+          .attachPdf(c.notebook, f.path, name: f.title, replace: replace, kind: kind, activate: true);
       if (replace != null) {
         replace
           ..driveId = null
@@ -100,8 +101,13 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
     final title = DriveInbox.baseTitle(f.name);
     await _run(replace == null ? 'Adding "$title"…' : 'Updating "${replace.name}"…', () async {
       final path = await answerKeySources.download(c.store, f);
-      await AnswerKeys(c.store)
-          .attachPdf(c.notebook, path, name: title, driveId: f.id, sourceModified: f.modified, replace: replace);
+      await AnswerKeys(c.store).attachPdf(c.notebook, path,
+          name: title,
+          driveId: f.id,
+          sourceModified: f.modified,
+          replace: replace,
+          kind: DriveInbox.layerKind(f.name) ?? AnswerKey.kAnswers,
+          activate: true);
       if (replace != null) _newer.remove(replace.id);
       c.answerKeysChanged(show: true);
     });
@@ -117,12 +123,12 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
     }
     // Files that look like answer keys come first.
     files.sort((a, b) =>
-        (DriveInbox.answerKeyFor(a.name) == null ? 1 : 0).compareTo(DriveInbox.answerKeyFor(b.name) == null ? 1 : 0));
+        (DriveInbox.layerKind(a.name) == null ? 1 : 0).compareTo(DriveInbox.layerKind(b.name) == null ? 1 : 0));
     if (!mounted) return null;
     return showDialog<DriveFile>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Answer key from Drive'),
+        title: const Text('Answer key or principles from Drive'),
         contentPadding: const EdgeInsets.fromLTRB(12, 16, 12, 0),
         content: SizedBox(
           width: 420,
@@ -133,8 +139,11 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
                   for (final f in files)
                     ListTile(
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      leading: Icon(DriveInbox.answerKeyFor(f.name) != null ? AppIcons.answerKey : AppIcons.pdf,
-                          color: DriveInbox.answerKeyFor(f.name) != null ? kAnswerKeyColor : null),
+                      leading: switch (DriveInbox.layerKind(f.name)) {
+                        'principles' => Icon(AppIcons.explain, color: kPrinciplesColor),
+                        'answers' => Icon(AppIcons.answerKey, color: kAnswerKeyColor),
+                        _ => Icon(AppIcons.pdf),
+                      },
                       title: Text(DriveInbox.baseTitle(f.name), maxLines: 2, overflow: TextOverflow.ellipsis),
                       subtitle: DriveInbox.answerKeyFor(f.name) != null ? const Text('Answer key') : null,
                       onTap: () => Navigator.pop(ctx, f),
@@ -163,6 +172,11 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
     Future<void>.delayed(const Duration(seconds: 1), ctl.dispose);
     if (name == null || name.trim().isEmpty) return;
     k.name = name.trim();
+    c.answerKeysChanged();
+  }
+
+  void _flipKind(AnswerKey k) {
+    k.kind = k.isPrinciples ? AnswerKey.kAnswers : AnswerKey.kPrinciples;
     c.answerKeysChanged();
   }
 
@@ -195,7 +209,7 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
         final keys = c.notebook.answerKeys;
         final current = c.notebook.currentKey;
         return _Card(children: [
-          _Title('Answer keys',
+          _Title('Answers & principles',
               trailing: keys.isEmpty
                   ? null
                   : Row(mainAxisSize: MainAxisSize.min, children: [
@@ -210,9 +224,32 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
               child: Text(
-                'Attach a PDF of the answers. It lies over this worksheet, hidden until you show it, '
-                'so you can check your work.',
+                'Attach a PDF of the answers, or a principle explainer (the ideas behind the questions). '
+                'It lies over this worksheet, hidden until you show it.',
                 style: TextStyle(color: context.pal.muted, height: 1.35),
+              ),
+            ),
+          if (keys.any((k) => k.isPrinciples) && keys.any((k) => !k.isPrinciples))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: SegmentedButton<String>(
+                key: const ValueKey('layer-choice'),
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(
+                      value: AnswerKey.kAnswers,
+                      label: const Text('Answer key'),
+                      icon: Icon(AppIcons.answerKey, size: 18)),
+                  ButtonSegment(
+                      value: AnswerKey.kPrinciples,
+                      label: const Text('Principles'),
+                      icon: Icon(AppIcons.explain, size: 18)),
+                ],
+                selected: {current?.kind ?? AnswerKey.kAnswers},
+                onSelectionChanged: (v) {
+                  final pick = keys.lastWhere((k) => k.kind == v.first);
+                  c.showKey(pick.id);
+                },
               ),
             ),
           for (final k in keys)
@@ -229,12 +266,13 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
                 'rename' => _rename(k),
                 'file' => _attachFile(replace: k),
                 'drive' => _attachDrive(replace: k),
+                'kind' => _flipKind(k),
                 _ => _remove(k),
               },
               drive: _drive,
             ),
           if (keys.isNotEmpty && c.showAnswers) ...[
-            const _Label('How strongly the answers show'),
+            const _Label('How strongly it shows'),
             Slider(
               value: c.answersOpacity,
               min: 0.2,
@@ -257,8 +295,14 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
           Wrap(spacing: 8, runSpacing: 8, children: [
             FilledButton.tonalIcon(
               onPressed: _busy == null ? () => _attachFile() : null,
-              icon: Icon(AppIcons.add, size: 18),
-              label: Text(keys.isEmpty ? 'Attach a PDF' : 'Attach another'),
+              icon: Icon(AppIcons.answerKey, size: 18),
+              label: const Text('Attach answers'),
+            ),
+            FilledButton.tonalIcon(
+              key: const ValueKey('attach-principles'),
+              onPressed: _busy == null ? () => _attachFile(kind: AnswerKey.kPrinciples) : null,
+              icon: Icon(AppIcons.explain, size: 18),
+              label: const Text('Attach principles'),
             ),
             if (_drive)
               OutlinedButton.icon(
@@ -275,6 +319,13 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
 
 /// The colour answer keys are marked with across the app.
 const kAnswerKeyColor = Color(0xFF2E9E6A);
+
+/// The colour principle explainers are marked with.
+const kPrinciplesColor = Color(0xFF6C4FD8);
+
+/// Colour and icon for a key's kind.
+Color keyColor(AnswerKey? k) => k != null && k.isPrinciples ? kPrinciplesColor : kAnswerKeyColor;
+IconData keyIcon(AnswerKey? k) => k != null && k.isPrinciples ? AppIcons.explain : AppIcons.answerKey;
 
 class _KeyTile extends StatelessWidget {
   const _KeyTile({
@@ -306,17 +357,18 @@ class _KeyTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final p = context.pal;
-    final source = k.fromDrive ? 'From Drive' : 'From a file';
+    final color = keyColor(k);
+    final source = '${k.isPrinciples ? 'Principles' : 'Answer key'} · ${k.fromDrive ? 'from Drive' : 'from a file'}';
     final changed =
         k.updatedAt.difference(k.addedAt).inSeconds > 1 ? 'updated ${_when(k.updatedAt)}' : 'added ${_when(k.addedAt)}';
     final pages = '${k.pages.length} page${k.pages.length == 1 ? '' : 's'}';
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Material(
-        color: active ? kAnswerKeyColor.withValues(alpha: 0.10) : p.desk.withValues(alpha: 0.5),
+        color: active ? color.withValues(alpha: 0.10) : p.desk.withValues(alpha: 0.5),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: active ? kAnswerKeyColor.withValues(alpha: 0.55) : p.border),
+          side: BorderSide(color: active ? color.withValues(alpha: 0.55) : p.border),
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
@@ -328,11 +380,11 @@ class _KeyTile extends StatelessWidget {
                 width: 38,
                 height: 38,
                 decoration: BoxDecoration(
-                  color: active ? kAnswerKeyColor : kAnswerKeyColor.withValues(alpha: 0.14),
+                  color: active ? color : color.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 alignment: Alignment.center,
-                child: Icon(AppIcons.answerKey, size: 20, color: active ? Colors.white : kAnswerKeyColor),
+                child: Icon(keyIcon(k), size: 20, color: active ? Colors.white : color),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -346,7 +398,7 @@ class _KeyTile extends StatelessWidget {
                     ),
                     if (showing) ...[
                       const SizedBox(width: 6),
-                      _Pill('Showing', kAnswerKeyColor),
+                      _Pill('Showing', color),
                     ],
                   ]),
                   const SizedBox(height: 2),
@@ -375,6 +427,8 @@ class _KeyTile extends StatelessWidget {
                   _menuItem('rename', AppIcons.rename, 'Rename'),
                   _menuItem('file', AppIcons.pdf, 'Replace with a PDF…'),
                   if (drive) _menuItem('drive', AppIcons.cloudSync, 'Replace from Drive…'),
+                  _menuItem('kind', k.isPrinciples ? AppIcons.answerKey : AppIcons.explain,
+                      k.isPrinciples ? 'This is an answer key' : 'This is a principle explainer'),
                   _menuItem('remove', AppIcons.delete, 'Remove'),
                 ],
               ),

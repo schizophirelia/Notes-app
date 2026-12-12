@@ -280,7 +280,9 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
         quiet: quiet,
         fetch: () => inbox.download(pdf),
         answerKey: pdf.answers,
-        fetchAnswers: pdf.answers == null ? null : () => inbox.download(pdf, answers: true));
+        fetchAnswers: pdf.answers == null ? null : () => inbox.download(pdf, answers: true),
+        principles: pdf.principles,
+        fetchPrinciples: pdf.principles == null ? null : () => inbox.downloadFile(pdf.principles!));
     if (id != null) await inbox.markImported(pdf, id);
     await inbox.clearCache();
     final nb = id != null && open ? await store.loadNotebook(id) : null;
@@ -527,7 +529,9 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       bool quiet = false,
       Future<String> Function()? fetch,
       Future<String> Function()? fetchAnswers,
-      DriveFile? answerKey}) async {
+      DriveFile? answerKey,
+      Future<String> Function()? fetchPrinciples,
+      DriveFile? principles}) async {
     if (!mounted) return null;
     final nb = Notebook(
       title: title,
@@ -556,6 +560,17 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
               sourceModified: answerKey?.modified);
         } catch (_) {
           // The worksheet still comes in without its answers.
+        }
+      }
+      if (fetchPrinciples != null) {
+        try {
+          await AnswerKeys(store).attachPdf(nb, await fetchPrinciples(),
+              name: principles == null ? 'Principles' : DriveInbox.baseTitle(principles.name),
+              kind: AnswerKey.kPrinciples,
+              driveId: principles?.id,
+              sourceModified: principles?.modified);
+        } catch (_) {
+          // The worksheet still comes in without its principles.
         }
       }
       nb.design.coverImage = pages.first.images.first.file;
@@ -1848,23 +1863,35 @@ Future<List<String>> syncAnswerKeys(LocalStore store, DriveInbox inbox, List<Inb
   final done = <String>[];
   for (final pdf in all) {
     final id = pdf.notebookId;
-    final keyFile = pdf.isAnswerKey ? pdf.file : pdf.answers;
-    if (id == null || keyFile == null || removed.contains(keyFile.id)) continue;
-    if (NotebookController.openNotebooks.contains(id)) continue;
-    final nb = await store.loadNotebook(id);
-    if (nb == null) continue;
-    final have = AnswerKeys.fromDriveFile(nb, keyFile.id);
-    if (have != null && !AnswerKeys.isOutdated(have, keyFile.modified)) continue;
-    try {
-      await AnswerKeys(store).attachPdf(nb, await inbox.downloadFile(keyFile),
-          name: DriveInbox.baseTitle(keyFile.name),
-          driveId: keyFile.id,
-          sourceModified: keyFile.modified,
-          replace: have);
+    final layers = <(DriveFile, String)>[
+      if (pdf.isAnswerKey) (pdf.file, pdf.keyKind),
+      if (pdf.answers != null) (pdf.answers!, AnswerKey.kAnswers),
+      if (pdf.principles != null) (pdf.principles!, AnswerKey.kPrinciples),
+    ];
+    if (id == null || NotebookController.openNotebooks.contains(id)) continue;
+    Notebook? nb;
+    var changed = false;
+    for (final (keyFile, kind) in layers) {
+      if (removed.contains(keyFile.id)) continue;
+      nb ??= await store.loadNotebook(id);
+      if (nb == null) break;
+      final have = AnswerKeys.fromDriveFile(nb, keyFile.id);
+      if (have != null && !AnswerKeys.isOutdated(have, keyFile.modified)) continue;
+      try {
+        await AnswerKeys(store).attachPdf(nb, await inbox.downloadFile(keyFile),
+            name: DriveInbox.baseTitle(keyFile.name),
+            kind: kind,
+            driveId: keyFile.id,
+            sourceModified: keyFile.modified,
+            replace: have);
+        changed = true;
+      } catch (_) {
+        // Try again on the next check.
+      }
+    }
+    if (nb != null && changed) {
       await store.save(nb);
       done.add(nb.title);
-    } catch (_) {
-      // Try again on the next check.
     }
   }
   await inbox.clearCache();

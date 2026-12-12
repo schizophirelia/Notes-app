@@ -183,5 +183,6 @@ void main() {
     final calc = await calculateLatex(latex);
     // ignore: avoid_print
     print('MATHREADCALC: ${calc.answerText} ${calc.error ?? ''}');
+    expect(calc.answerText, '= 5');
   }, timeout: const Timeout(Duration(minutes: 10)));
 }

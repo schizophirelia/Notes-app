@@ -1942,16 +1942,19 @@ class _AnswersButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final on = c.showAnswers;
     final n = c.notebook.answerKeys.length;
+    final key = c.notebook.currentKey;
+    final principles = key?.isPrinciples ?? false;
+    final color = keyColor(key);
+    final what = principles ? 'principles' : 'answers';
     return Builder(
       builder: (ctx) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 2),
         child: Material(
-          color: on ? kAnswerKeyColor.withValues(alpha: 0.14) : Colors.transparent,
-          shape:
-              StadiumBorder(side: BorderSide(color: on ? kAnswerKeyColor.withValues(alpha: 0.5) : context.pal.border)),
+          color: on ? color.withValues(alpha: 0.14) : Colors.transparent,
+          shape: StadiumBorder(side: BorderSide(color: on ? color.withValues(alpha: 0.5) : context.pal.border)),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             Tooltip(
-              message: on ? 'Hide the answers' : 'Show the answers',
+              message: on ? 'Hide the $what' : 'Show the $what',
               child: InkWell(
                 customBorder: const StadiumBorder(),
                 onTap: c.toggleAnswers,
@@ -1959,18 +1962,18 @@ class _AnswersButton extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(10, 7, 4, 7),
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(on ? AppIcons.answerKey : AppIcons.apiKey, size: 18, color: kAnswerKeyColor),
+                    Icon(principles ? AppIcons.explain : (on ? AppIcons.answerKey : AppIcons.apiKey),
+                        size: 18, color: color),
                     const SizedBox(width: 5),
-                    Text(on ? 'Answers on' : 'Answers',
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: kAnswerKeyColor)),
+                    Text(principles ? (on ? 'Principles on' : 'Principles') : (on ? 'Answers on' : 'Answers'),
+                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: color)),
                     if (n > 1) ...[
                       const SizedBox(width: 5),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                        decoration: BoxDecoration(
-                            color: kAnswerKeyColor.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(8)),
-                        child: Text('$n',
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: kAnswerKeyColor)),
+                        decoration:
+                            BoxDecoration(color: color.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(8)),
+                        child: Text('$n', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: color)),
                       ),
                     ],
                   ]),
@@ -1978,13 +1981,13 @@ class _AnswersButton extends StatelessWidget {
               ),
             ),
             Tooltip(
-              message: 'Answer keys',
+              message: 'Answer keys & principles',
               child: InkWell(
                 customBorder: const CircleBorder(),
                 onTap: () => showToolPanel(ctx, (_) => AnswerKeysPanel(c: c)),
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(2, 7, 8, 7),
-                  child: Icon(AppIcons.caretDown, size: 14, color: kAnswerKeyColor),
+                  child: Icon(AppIcons.caretDown, size: 14, color: color),
                 ),
               ),
             ),

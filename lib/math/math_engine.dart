@@ -59,8 +59,11 @@ class DeviceMathEngine implements MathEngine {
     for (var k = 0; k < src.length; k += piece) {
       await _js('__src += ${jsonEncode(src.substring(k, k + piece > src.length ? src.length : k + piece))}; 0');
     }
-    final ok = await _js('(0, eval)(__src); __src = null; (0, eval)(${jsonEncode(calc)}); typeof notesCalc');
-    if (ok != 'function') throw StateError('The maths engine didn\'t start ($ok).');
+    // The bundle is strict-mode code, whose "var nerdamer" stays inside the
+    // eval: hand it to the global scope from within.
+    final ok = await _js('(0, eval)(__src + "\\n;globalThis.nerdamer = nerdamer;"); __src = null; '
+        '(0, eval)(${jsonEncode(calc)}); typeof nerdamer + " " + typeof notesCalc');
+    if (ok != 'function function') throw StateError('The maths engine didn\'t start ($ok).');
   }
 
   @override

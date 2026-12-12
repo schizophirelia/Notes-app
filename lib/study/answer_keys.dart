@@ -11,9 +11,16 @@ class AnswerKeys {
 
   /// Renders the answer PDF at [pdfPath] onto [nb]. With [replace] the key
   /// keeps its name and place and just gets the new pictures (a newer
-  /// version); otherwise a new key is added and shown. Returns the key.
+  /// version); otherwise a new key is added and, with [activate], becomes
+  /// the one the answers button shows. [kind] is AnswerKey.kAnswers or
+  /// AnswerKey.kPrinciples (a principle explainer). Returns the key.
   Future<AnswerKey> attachPdf(Notebook nb, String pdfPath,
-      {required String name, String? driveId, DateTime? sourceModified, AnswerKey? replace}) async {
+      {required String name,
+      String? driveId,
+      DateTime? sourceModified,
+      AnswerKey? replace,
+      String kind = AnswerKey.kAnswers,
+      bool? activate}) async {
     final shots = await Importer(store).renderAnswers(nb.id, pdfPath);
     if (shots.isEmpty) throw StateError('The answer key has no pages');
     final pages = <String, String>{
@@ -30,9 +37,11 @@ class AnswerKeys {
       await _dropPictures(nb, old);
       return replace;
     }
-    final key = AnswerKey(name: name, pages: pages, driveId: driveId, sourceModified: sourceModified, addedAt: now);
+    final key =
+        AnswerKey(name: name, pages: pages, kind: kind, driveId: driveId, sourceModified: sourceModified, addedAt: now);
     nb.answerKeys.add(key);
-    nb.activeKey = key.id;
+    // A package's answers come first; its principles don't take over from them.
+    if (activate ?? (kind == AnswerKey.kAnswers || nb.currentKey == null)) nb.activeKey = key.id;
     return key;
   }
 

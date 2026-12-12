@@ -7,12 +7,18 @@ import 'drive_api.dart';
 
 /// A PDF in the "Notes Inbox" Drive folder.
 class InboxPdf {
-  InboxPdf(this.file, {this.notebookId, this.path = const [], this.answers, this.isAnswerKey = false});
+  InboxPdf(this.file, {this.notebookId, this.path = const [], this.answers, this.principles, this.isAnswerKey = false});
   final DriveFile file;
 
-  /// An answer key with no worksheet of the same name next to it: it isn't
-  /// made into a notebook, you attach it to one instead.
+  /// An answer key (or principle explainer) with no worksheet of the same
+  /// name next to it: it isn't made into a notebook, you attach it to one.
   final bool isAnswerKey;
+
+  /// AnswerKey.kAnswers or kPrinciples for a lone key.
+  String get keyKind => DriveInbox.layerKind(file.name) ?? 'answers';
+
+  /// The principle explainer that came with it ("<title> - principles.pdf").
+  final DriveFile? principles;
 
   /// Where it belongs in the app: the Drive subfolders it sits in under
   /// "Notes Inbox" (or a "folder: A/B" line in its Drive description).
@@ -83,16 +89,17 @@ class DriveInbox {
     String folderOf(List<String> path) => path.join('/');
     final sheets = {
       for (final (f, path) in files)
-        if (answerKeyFor(f.name) == null) '${folderOf(path)}|${baseTitle(f.name).toLowerCase()}': f
+        if (layerKind(f.name) == null) '${folderOf(path)}|${baseTitle(f.name).toLowerCase()}': f
     };
-    final keys = <String, DriveFile>{};
+    final keys = <String, DriveFile>{}, principles = <String, DriveFile>{};
     final paired = <String>{};
     for (final (f, path) in files) {
-      final base = answerKeyFor(f.name);
-      if (base == null) continue;
+      final kind = layerKind(f.name);
+      if (kind == null) continue;
+      final base = kind == 'principles' ? principlesFor(f.name)! : answerKeyFor(f.name)!;
       final sheet = sheets['${folderOf(path)}|${base.toLowerCase()}'];
       if (sheet == null) continue;
-      keys[sheet.id] = f;
+      (kind == 'principles' ? principles : keys)[sheet.id] = f;
       paired.add(f.id);
     }
     files.sort((a, b) => (b.$1.modified ?? DateTime(0)).compareTo(a.$1.modified ?? DateTime(0)));
@@ -103,7 +110,8 @@ class DriveInbox {
               notebookId: live.contains(imported[f.id]) ? imported[f.id] as String : null,
               path: folderFromDescription(f.description) ?? path,
               answers: keys[f.id],
-              isAnswerKey: answerKeyFor(f.name) != null),
+              principles: principles[f.id],
+              isAnswerKey: layerKind(f.name) != null),
     ];
     waiting.value = out.where((p) => p.isNew).length;
     return out;
@@ -115,6 +123,21 @@ class DriveInbox {
   static final _answerRe = RegExp(
       r'^(.*?)[\s_]*(?:[-–—(\[]|\s|_)[\s_]*(answers?|answer key|mark scheme|solutions?|key)[\s_]*[)\]]?$',
       caseSensitive: false);
+
+  static final _principlesRe = RegExp(
+      r'^(.*?)[\s_]*(?:[-–—(\[]|_)[\s_]*(principles?|principle explainer|explainer)[\s_]*[)\]]?$',
+      caseSensitive: false);
+
+  /// "Sheet 1 - principles.pdf" -> "Sheet 1"; null when it isn't a principle explainer.
+  static String? principlesFor(String name) {
+    final m = _principlesRe.firstMatch(baseTitle(name));
+    final base = m?.group(1)?.trim();
+    return base == null || base.isEmpty ? null : base;
+  }
+
+  /// 'answers', 'principles', or null for a worksheet.
+  static String? layerKind(String name) =>
+      principlesFor(name) != null ? 'principles' : (answerKeyFor(name) != null ? 'answers' : null);
 
   /// "Sheet 1 - answers.pdf" -> "Sheet 1"; null when it isn't an answer key.
   static String? answerKeyFor(String name) {

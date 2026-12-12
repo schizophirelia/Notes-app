@@ -140,8 +140,12 @@ class _Title extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: Row(children: [
-          Text(text, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: context.pal.text)),
-          const Spacer(),
+          Expanded(
+            child: Text(text,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: context.pal.text)),
+          ),
           if (trailing != null) trailing!,
         ]),
       );

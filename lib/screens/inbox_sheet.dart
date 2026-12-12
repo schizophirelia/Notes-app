@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data/local_store.dart';
-import '../models/models.dart' show NotebookMeta;
+import '../models/models.dart' show AnswerKey, NotebookMeta;
 import '../study/answer_keys.dart';
 import '../services/language.dart';
 import '../sync/drive_api.dart';
@@ -9,7 +9,7 @@ import '../sync/drive_inbox.dart';
 import '../sync/google_auth.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
-import 'tool_panels.dart' show kAnswerKeyColor;
+import 'tool_panels.dart' show kAnswerKeyColor, kPrinciplesColor;
 
 /// How the app reaches Drive for PDFs from Claude; tests swap in fakes.
 DriveApi Function() inboxApi =
@@ -153,7 +153,7 @@ class _InboxDialogState extends State<_InboxDialog> {
       final nb = await widget.store.loadNotebook(target.id);
       if (nb == null) return;
       await AnswerKeys(widget.store).attachPdf(nb, await _inbox.downloadFile(pdf.file),
-          name: pdf.title, driveId: pdf.file.id, sourceModified: pdf.file.modified);
+          name: pdf.title, kind: pdf.keyKind, driveId: pdf.file.id, sourceModified: pdf.file.modified);
       await widget.store.save(nb);
       await _inbox.markImported(pdf, nb.id);
       await _inbox.clearCache();
@@ -366,6 +366,11 @@ class _PdfRow extends StatelessWidget {
               padding: const EdgeInsets.only(top: 4),
               child: _KeyChip('+ answer key: ${DriveInbox.baseTitle(pdf.answers!.name)}'),
             ),
+          if (pdf.principles != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: _KeyChip('+ principles: ${DriveInbox.baseTitle(pdf.principles!.name)}', principles: true),
+            ),
         ]),
         trailing: pdf.isNew
             ? FilledButton.tonal(onPressed: busy ? null : onOpen, child: const Text('Open'))
@@ -380,25 +385,28 @@ class _PdfRow extends StatelessWidget {
 }
 
 class _KeyChip extends StatelessWidget {
-  const _KeyChip(this.text);
+  const _KeyChip(this.text, {this.principles = false});
   final String text;
+  final bool principles;
 
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration:
-            BoxDecoration(color: kAnswerKeyColor.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(20)),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(AppIcons.answerKey, size: 13, color: kAnswerKeyColor),
-          const SizedBox(width: 4),
-          Flexible(
-            child: Text(text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: kAnswerKeyColor)),
-          ),
-        ]),
-      );
+  Widget build(BuildContext context) {
+    final color = principles ? kPrinciplesColor : kAnswerKeyColor;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(color: color.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(20)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(principles ? AppIcons.explain : AppIcons.answerKey, size: 13, color: color),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color)),
+        ),
+      ]),
+    );
+  }
 }
 
 /// An answer key on Drive with no worksheet of the same name: attach it to
@@ -416,10 +424,13 @@ class _KeyRow extends StatelessWidget {
       borderRadius: BorderRadius.circular(14),
       child: ListTile(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        leading: Icon(AppIcons.answerKey, color: kAnswerKeyColor),
+        leading: pdf.keyKind == AnswerKey.kPrinciples
+            ? Icon(AppIcons.explain, color: kPrinciplesColor)
+            : Icon(AppIcons.answerKey, color: kAnswerKeyColor),
         title: Text(pdf.title,
             maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text(pdf.isNew ? 'Answer key · not attached to a worksheet yet' : 'Answer key · attached'),
+        subtitle: Text(
+            '${pdf.keyKind == AnswerKey.kPrinciples ? 'Principles' : 'Answer key'} · ${pdf.isNew ? 'not attached to a worksheet yet' : 'attached'}'),
         trailing: pdf.isNew
             ? FilledButton.tonal(onPressed: busy ? null : onAttach, child: const Text('Attach to…'))
             : TextButton(onPressed: busy ? null : onAttach, child: const Text('Open notebook')),

@@ -732,10 +732,19 @@ class AnswerKey {
   DateTime addedAt;
   DateTime updatedAt;
 
+  /// [kAnswers] (the answers) or [kPrinciples] (a principle explainer: the
+  /// ideas behind the worksheet, without giving the answers away).
+  String kind;
+
+  static const kAnswers = 'answers';
+  static const kPrinciples = 'principles';
+  bool get isPrinciples => kind == kPrinciples;
+
   AnswerKey({
     String? id,
     required this.name,
     Map<String, String>? pages,
+    this.kind = kAnswers,
     this.driveId,
     this.sourceModified,
     DateTime? addedAt,
@@ -751,6 +760,7 @@ class AnswerKey {
         'id': id,
         'name': name,
         'pages': pages,
+        if (kind != kAnswers) 'kind': kind,
         if (driveId != null) 'driveId': driveId,
         if (sourceModified != null) 'sourceModified': sourceModified!.toUtc().toIso8601String(),
         'addedAt': addedAt.toUtc().toIso8601String(),
@@ -761,6 +771,7 @@ class AnswerKey {
         id: j['id'] as String,
         name: j['name'] as String? ?? 'Answer key',
         pages: {for (final e in (j['pages'] as Map<String, dynamic>? ?? {}).entries) e.key: e.value as String},
+        kind: j['kind'] as String? ?? kAnswers,
         driveId: j['driveId'] as String?,
         sourceModified: _dateFrom(j['sourceModified']),
         addedAt: _dateFrom(j['addedAt']),

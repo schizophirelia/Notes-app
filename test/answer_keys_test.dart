@@ -127,14 +127,14 @@ void main() {
     expect(c.showAnswers, isTrue);
     expect(find.text('Answers on'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Answer keys'));
+    await tester.tap(find.byTooltip('Answer keys & principles'));
     await tester.pumpAndSettle();
     expect(find.byType(AnswerKeysPanel), findsOneWidget);
     expect(find.text('First key'), findsOneWidget);
     expect(find.text('Showing'), findsWidgets);
 
     await tester.runAsync(() async {
-      await tester.tap(find.text('Attach another'));
+      await tester.tap(find.text('Attach answers'));
       for (var i = 0; i < 20 && nb.answerKeys.length < 2; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
@@ -221,6 +221,72 @@ void main() {
     // A lone key attached to a notebook by hand is no longer "new".
     await inbox.markImported(spare, nb.id);
     expect((await inbox.list()).firstWhere((p) => p.file.id == lone).isNew, isFalse);
+  });
+
+  test('a study package brings its answer key and principle explainer together', () async {
+    expect(DriveInbox.principlesFor('Cells - principles.pdf'), 'Cells');
+    expect(DriveInbox.principlesFor('Cells (principles).pdf'), 'Cells');
+    expect(DriveInbox.principlesFor('Cells.pdf'), isNull);
+    expect(DriveInbox.layerKind('Cells - principles.pdf'), 'principles');
+    expect(DriveInbox.layerKind('Cells - answers.pdf'), 'answers');
+    expect(DriveInbox.layerKind('Cells.pdf'), isNull);
+    final k = AnswerKey.fromJson(AnswerKey(name: 'P', kind: AnswerKey.kPrinciples).toJson());
+    expect(k.isPrinciples, isTrue);
+    expect(AnswerKey.fromJson(AnswerKey(name: 'A').toJson()).isPrinciples, isFalse);
+
+    final drive = FakeDrive();
+    final folder = drive.addFolder(kInboxFolderName, id: kInboxFolderId);
+    inboxApi = () => DriveApi(drive.token, client: drive.client);
+    final store = tempStore();
+    final inbox = DriveInbox(store, inboxApi());
+    final sub = drive.addFolder('Biology', parent: folder);
+    drive.addPdf(sub, 'Cells.pdf', [1, 1], modified: DateTime(2026, 12, 10));
+    final ans = drive.addPdf(sub, 'Cells - answers.pdf', [1], modified: DateTime(2026, 12, 10));
+    final pri = drive.addPdf(sub, 'Cells - principles.pdf', [1], modified: DateTime(2026, 12, 10));
+    final all = await inbox.list();
+    expect(all, hasLength(1)); // one package, not three notebooks
+    expect(all.single.answers?.id, ans);
+    expect(all.single.principles?.id, pri);
+
+    final nb = Notebook(title: 'Cells', pages: [NotePage(), NotePage()]);
+    await store.save(nb);
+    await inbox.markImported(all.single, nb.id);
+    expect(await syncAnswerKeys(store, inbox, await inbox.list()), ['Cells']);
+    final saved = (await store.loadNotebook(nb.id))!;
+    expect(saved.answerKeys.map((k) => (k.name, k.kind)),
+        [('Cells - answers', AnswerKey.kAnswers), ('Cells - principles', AnswerKey.kPrinciples)]);
+    expect(saved.currentKey!.kind, AnswerKey.kAnswers); // the answers stay the default
+  });
+
+  testWidgets('choose between the answer key and the principles', (tester) async {
+    tester.view.physicalSize = const Size(2944, 1840);
+    tester.view.devicePixelRatio = 2.2;
+    addTearDown(tester.view.reset);
+    final store = tempStore();
+    final nb = Notebook(title: 'Sheet', pages: [NotePage()]);
+    final pic = await tester.runAsync(() => store.addAsset(nb.id, _png, 'png'));
+    final answers = AnswerKey(name: 'Answers', pages: {nb.pages.first.id: pic!});
+    final principles = AnswerKey(name: 'Ideas', kind: AnswerKey.kPrinciples, pages: {nb.pages.first.id: pic});
+    nb.answerKeys.addAll([answers, principles]);
+    nb.activeKey = answers.id;
+    await tester.pumpWidget(MaterialApp(home: NotebookScreen(notebook: nb, store: store)));
+    await tester.pumpAndSettle();
+    final c = (tester.state(find.byType(NotebookScreen)) as dynamic).c as NotebookController;
+    expect(find.text('Answers'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Answer keys & principles'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('layer-choice')), findsOneWidget);
+    await tester
+        .tap(find.descendant(of: find.byKey(const ValueKey('layer-choice')), matching: find.text('Principles')));
+    await tester.pumpAndSettle();
+    expect(c.notebook.currentKey, principles);
+    expect(c.showAnswers, isTrue);
+    expect(c.answerFor(nb.pages.first), pic);
+    await tester.tapAt(const Offset(5, 900)); // close the panel
+    await tester.pumpAndSettle();
+    expect(find.text('Principles on'), findsOneWidget);
+    expect(find.byTooltip('Hide the principles'), findsOneWidget);
   });
 
   test('pressure is eased, the first points are not left thin, and corners stay sharp', () {
