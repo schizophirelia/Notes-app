@@ -124,9 +124,28 @@ object MathNative {
         false
     }
 
-    /** Evaluates [code] and returns its result as a string. Globals persist between calls. */
+    /**
+     * Evaluates [code] and returns its result as a string. Globals persist
+     * between calls. Android can stop the sandbox's process (low memory):
+     * then this throws "JS_DEAD" and the app loads the library again.
+     */
     @Synchronized
-    fun js(context: Context, code: String, fresh: Boolean): String {
+    fun js(context: Context, code: String, fresh: Boolean): String = try {
+        jsOnce(context, code, fresh)
+    } catch (e: Throwable) {
+        val cause = (e as? java.util.concurrent.ExecutionException)?.cause ?: e
+        val name = cause.javaClass.simpleName
+        if (name.contains("Dead") || name.contains("Terminated") || cause is IllegalStateException) {
+            try { isolate?.close() } catch (_: Throwable) {}
+            try { sandbox?.close() } catch (_: Throwable) {}
+            isolate = null
+            sandbox = null
+            throw IllegalStateException("JS_DEAD $name")
+        }
+        throw cause
+    }
+
+    private fun jsOnce(context: Context, code: String, fresh: Boolean): String {
         if (fresh) {
             isolate?.close()
             isolate = null

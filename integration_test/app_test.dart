@@ -160,7 +160,7 @@ void main() {
   }, timeout: const Timeout(Duration(minutes: 15)));
 
   testWidgets('the calculator works out maths on the device', (t) async {
-    final engine = DeviceMathEngine();
+    final engine = mathEngine; // the one the app uses
     final r = await engine.run('defint(x^2,0,3,x)');
     // ignore: avoid_print
     print('MATHENGINE: ${r.exact} ${r.error ?? ''}');

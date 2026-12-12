@@ -68,14 +68,20 @@ class DeviceMathEngine implements MathEngine {
 
   @override
   Future<CalcResult> run(String expr) async {
-    try {
-      await (_loading ??= _load());
-    } catch (_) {
-      _loading = null;
-      rethrow;
+    for (var attempt = 0;; attempt++) {
+      try {
+        await (_loading ??= _load());
+        final out = await _js('notesCalc(${jsonEncode(expr)})');
+        return CalcResult.fromJson(jsonDecode(out) as Map<String, dynamic>);
+      } on PlatformException catch (e) {
+        // Android stopped the JavaScript sandbox: start it again once.
+        _loading = null;
+        if (attempt > 0 || !(e.message ?? '').contains('JS_DEAD')) rethrow;
+      } catch (_) {
+        _loading = null;
+        rethrow;
+      }
     }
-    final out = await _js('notesCalc(${jsonEncode(expr)})');
-    return CalcResult.fromJson(jsonDecode(out) as Map<String, dynamic>);
   }
 }
 
