@@ -881,6 +881,8 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         debugShowCheckedModeBanner: false, theme: theme(), home: StatsScreen(store: store)));
     await settle(tester);
+    final err = tester.takeException();
+    if (err != null) fail('stats: $err');
     await expectLater(find.byType(StatsScreen), matchesGoldenFile('out/37_stats.png'));
     await tester.pumpWidget(MaterialApp(
         debugShowCheckedModeBanner: false, theme: theme(), home: LibraryScreen(store: store)));

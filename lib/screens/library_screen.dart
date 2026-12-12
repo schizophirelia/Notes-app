@@ -742,18 +742,33 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
             child: SafeArea(child: sidebar),
           ),
         Expanded(
-          child: SafeArea(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 260),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              child: KeyedSubtree(
-                key: ValueKey(switch (_view) {
-                  _InFolder(:final id) => 'f$id',
-                  _Tagged(:final tag) => 't$tag',
-                  final v => v.runtimeType.toString()
-                }),
-                child: _content(),
+          // A soft wash of the brand colours behind the header.
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomCenter,
+                stops: const [0, 0.22, 0.45],
+                colors: [
+                  Theme.of(context).colorScheme.primary.withValues(alpha: context.pal.isDark ? 0.14 : 0.08),
+                  context.pal.accent2.withValues(alpha: context.pal.isDark ? 0.06 : 0.035),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+            child: SafeArea(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 260),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                child: KeyedSubtree(
+                  key: ValueKey(switch (_view) {
+                    _InFolder(:final id) => 'f$id',
+                    _Tagged(:final tag) => 't$tag',
+                    final v => v.runtimeType.toString()
+                  }),
+                  child: _content(),
+                ),
               ),
             ),
           ),

@@ -12,7 +12,6 @@ abstract final class AppIcons {
   static const favorites = IconData(0xe46a, fontFamily: 'PhosphorRegular'); // star
   static const recent = IconData(0xe1a0, fontFamily: 'PhosphorRegular'); // clockCounterClockwise
   static const folder = IconData(0xe25a, fontFamily: 'PhosphorFill'); // folderSimple
-  static const folderOpen = IconData(0xe256, fontFamily: 'PhosphorFill'); // folderOpen
   static const newFolder = IconData(0xe258, fontFamily: 'PhosphorRegular'); // folderPlus
   static const home = IconData(0xe2c2, fontFamily: 'PhosphorRegular'); // house
   static const search = IconData(0xe30c, fontFamily: 'PhosphorRegular'); // magnifyingGlass
@@ -35,7 +34,7 @@ abstract final class AppIcons {
   static const photo = IconData(0xe2ca, fontFamily: 'PhosphorRegular'); // image
   static const dragGrip = IconData(0xeae2, fontFamily: 'PhosphorBold'); // dotsSixVertical
   static const delete = IconData(0xe4a6, fontFamily: 'PhosphorRegular'); // trash
-  static const collapse = IconData(0xe09a, fontFamily: 'PhosphorBold'); // arrowsIn
+  static const collapse = IconData(0xe124, fontFamily: 'PhosphorRegular'); // caretCircleUp
   static const expand = IconData(0xe0a2, fontFamily: 'PhosphorBold'); // arrowsOut
   static const fitWidth = IconData(0xe626, fontFamily: 'PhosphorRegular'); // frameCorners
   static const pageUp = IconData(0xe13c, fontFamily: 'PhosphorBold'); // caretUp
@@ -77,10 +76,8 @@ abstract final class AppIcons {
   static const check = IconData(0xe182, fontFamily: 'PhosphorBold'); // check
   static const reveal = IconData(0xe220, fontFamily: 'PhosphorRegular'); // eye
   static const hide = IconData(0xe224, fontFamily: 'PhosphorRegular'); // eyeSlash
-  static const audio = IconData(0xe802, fontFamily: 'PhosphorRegular'); // waveform
   static const moveTo = IconData(0xe0a6, fontFamily: 'PhosphorRegular'); // arrowsOutSimple
   static const palette2 = IconData(0xe566, fontFamily: 'PhosphorRegular'); // dropHalf
-  static const plusCircle = IconData(0xe3d6, fontFamily: 'PhosphorRegular'); // plusCircle
   static const headphones = IconData(0xe2a6, fontFamily: 'PhosphorRegular'); // headphones
   static const rename = IconData(0xe6ee, fontFamily: 'PhosphorRegular'); // textAa
   static const pageRows = IconData(0xe5a2, fontFamily: 'PhosphorRegular'); // rows
@@ -90,24 +87,18 @@ abstract final class AppIcons {
   static const ballpoint = IconData(0xe3aa, fontFamily: 'PhosphorRegular'); // pen
   static const fountain = IconData(0xe3ac, fontFamily: 'PhosphorRegular'); // penNib
   static const pencil = IconData(0xe3b4, fontFamily: 'PhosphorRegular'); // pencilSimple
-  static const smoothing = IconData(0xea9a, fontFamily: 'PhosphorRegular'); // waveSine
-  static const toText = IconData(0xe48a, fontFamily: 'PhosphorRegular'); // textT
   static const translate = IconData(0xe4a2, fontFamily: 'PhosphorRegular'); // translate
   static const trash = IconData(0xe4a6, fontFamily: 'PhosphorRegular'); // trash
-  static const restoreItem = IconData(0xe038, fontFamily: 'PhosphorRegular'); // arrowCounterClockwise
   static const tag = IconData(0xe478, fontFamily: 'PhosphorRegular'); // tag
   static const lock = IconData(0xe2fa, fontFamily: 'PhosphorRegular'); // lock
-  static const unlock = IconData(0xe306, fontFamily: 'PhosphorRegular'); // lockOpen
   static const timer = IconData(0xe492, fontFamily: 'PhosphorRegular'); // timer
   static const calendarAdd = IconData(0xe714, fontFamily: 'PhosphorRegular'); // calendarPlus
   static const calendar = IconData(0xe10a, fontFamily: 'PhosphorRegular'); // calendarBlank
-  static const checkbox = IconData(0xe186, fontFamily: 'PhosphorRegular'); // checkSquare
   static const scan = IconData(0xebb6, fontFamily: 'PhosphorRegular'); // scan
   static const twoPages = IconData(0xe546, fontFamily: 'PhosphorRegular'); // columns
   static const pageGrid = IconData(0xe464, fontFamily: 'PhosphorRegular'); // squaresFour
   static const bookMode = IconData(0xe0e6, fontFamily: 'PhosphorRegular'); // bookOpen
   static const whiteboard = IconData(0xe5fe, fontFamily: 'PhosphorRegular'); // chalkboardSimple
-  static const minimap = IconData(0xe31a, fontFamily: 'PhosphorRegular'); // mapTrifold
   static const fingerprint = IconData(0xe23e, fontFamily: 'PhosphorRegular'); // fingerprint
   static const bold = IconData(0xe5be, fontFamily: 'PhosphorRegular'); // textB
   static const bullets = IconData(0xe2f2, fontFamily: 'PhosphorRegular'); // listBullets
@@ -117,7 +108,6 @@ abstract final class AppIcons {
   static const inbox = IconData(0xe4aa, fontFamily: 'PhosphorRegular'); // tray
   static const download = IconData(0xe20c, fontFamily: 'PhosphorRegular'); // downloadSimple
   static const snip = IconData(0xeae0, fontFamily: 'PhosphorRegular'); // scissors
-  static const penSettings = IconData(0xe432, fontFamily: 'PhosphorRegular'); // sliders
   static const inboxNew = IconData(0xe010, fontFamily: 'PhosphorRegular'); // trayArrowDown
   static const touchDraws = IconData(0xec90, fontFamily: 'PhosphorRegular'); // handTap
   static const openOut = IconData(0xe5de, fontFamily: 'PhosphorRegular'); // arrowSquareOut
@@ -148,7 +138,4 @@ abstract final class AppIcons {
   static const answerKey = IconData(0xe2d6, fontFamily: 'PhosphorFill'); // key
   static const exam = IconData(0xe62c, fontFamily: 'PhosphorRegular'); // graduationCap
   static const history = IconData(0xe1a0, fontFamily: 'PhosphorRegular'); // clockCounterClockwise
-  static const autoSort = IconData(0xe260, fontFamily: 'PhosphorRegular'); // folders
-  static const eye = IconData(0xe220, fontFamily: 'PhosphorRegular'); // eye
-  static const eyeOff = IconData(0xe224, fontFamily: 'PhosphorRegular'); // eyeSlash
 }

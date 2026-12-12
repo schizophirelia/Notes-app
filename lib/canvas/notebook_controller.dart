@@ -432,12 +432,6 @@ class NotebookController extends ChangeNotifier {
     _savePenPrefs();
   }
 
-  void cycleSmoothing() {
-    smoothing = (smoothing + 1) % 3;
-    notifyListeners();
-    _savePenPrefs();
-  }
-
   /// Makes the selected ink thicker (factor > 1) or thinner.
   void scaleSelectionWidth(double factor) {
     if (selection.isEmpty) return;

@@ -1,0 +1,134 @@
+// Runs the real app on an Android emulator (see .github/workflows/smoke.yml):
+// opens a notebook, writes with the pen, uses the pop-ups, focus mode and
+// zoom, then visits the stats screen. Any Flutter error fails the run.
+import 'package:flutter/gestures.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:study_app/canvas/notebook_controller.dart';
+import 'package:study_app/data/local_store.dart';
+import 'package:study_app/main.dart';
+import 'package:study_app/models/models.dart';
+import 'package:study_app/screens/notebook_screen.dart';
+import 'package:study_app/screens/stats_screen.dart';
+import 'package:study_app/screens/sync_sheet.dart' show AutoSync;
+import 'package:study_app/screens/tool_panels.dart';
+
+Future<void> settle(WidgetTester t, [int frames = 12]) async {
+  for (var i = 0; i < frames; i++) {
+    await t.pump(const Duration(milliseconds: 100));
+  }
+}
+
+Future<void> scribble(WidgetTester t, Offset at, {double dx = 22, double dy = 4}) async {
+  final g = await t.startGesture(at, kind: PointerDeviceKind.stylus);
+  for (var i = 1; i <= 10; i++) {
+    await g.moveTo(at + Offset(i * dx, i * dy));
+    await t.pump(const Duration(milliseconds: 16));
+  }
+  await g.up();
+  await t.pump();
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('the app opens a notebook, writes, and every main screen works', (t) async {
+    // Keep the run offline: no Drive sign-in or model downloads on the emulator.
+    AutoSync.active = false;
+    final store = await LocalStore.open();
+    final nb = Notebook(title: 'Emulator test');
+    await store.save(nb);
+
+    await t.pumpWidget(StudyApp(store: store));
+    await settle(t, 30);
+    expect(find.text('Emulator test'), findsWidgets);
+
+    await t.tap(find.text('Emulator test').first);
+    await settle(t, 20);
+    expect(find.byType(NotebookScreen), findsOneWidget);
+    final c = (t.state(find.byType(NotebookScreen)) as dynamic).c as NotebookController;
+    final mid = t.getCenter(find.byType(NotebookScreen));
+    // An empty spot near the bottom of the page, away from the pop-ups.
+    final away = t.getBottomLeft(find.byType(NotebookScreen)) + Offset(mid.dx, -140);
+
+    // Write two strokes with the pen.
+    await scribble(t, mid - const Offset(150, 60));
+    await scribble(t, mid - const Offset(150, 0));
+    await settle(t, 3);
+    expect(c.notebook.pages.first.strokes.length, 2);
+
+    // A finger touch must not draw or erase anything.
+    final finger = await t.startGesture(mid + const Offset(0, 80), kind: PointerDeviceKind.touch);
+    await finger.moveBy(const Offset(40, 10));
+    await finger.up();
+    await settle(t, 3);
+    expect(c.notebook.pages.first.strokes.length, 2);
+
+    // Tap the selected pen again: its settings pop up; pick a colour.
+    await t.tap(find.byTooltip('Pen'));
+    await settle(t, 5);
+    expect(find.byType(PenPanel), findsOneWidget);
+    await t.tap(find.bySemanticsLabel('Colour #e53935'));
+    await settle(t, 2);
+    expect(c.penColor, 0xFFE53935);
+    await t.tapAt(away);
+    await settle(t, 5);
+    expect(find.byType(PenPanel), findsNothing);
+
+    // Hold the eraser for its pop-up.
+    await t.longPress(find.byTooltip('Eraser'));
+    await settle(t, 5);
+    expect(find.byType(EraserPanel), findsOneWidget);
+    await t.tapAt(away);
+    await settle(t, 5);
+    await t.tap(find.byTooltip('Pen'));
+    await settle(t, 3);
+
+    // Focus mode hides the bars and brings them back.
+    await t.tap(find.byTooltip('Focus: hide the top and bottom bars'));
+    await settle(t, 8);
+    expect(find.byType(AppBar), findsNothing);
+    await scribble(t, mid + const Offset(-100, 120));
+    await settle(t, 3);
+    expect(c.notebook.pages.first.strokes.length, 3);
+    await t.tap(find.byTooltip('Show the top and bottom bars'));
+    await settle(t, 8);
+    expect(find.byType(AppBar), findsOneWidget);
+
+    // Pinch to zoom in with two fingers, then let it settle.
+    final a = await t.startGesture(mid - const Offset(60, 0), kind: PointerDeviceKind.touch, pointer: 71);
+    final b = await t.startGesture(mid + const Offset(60, 0), kind: PointerDeviceKind.touch, pointer: 72);
+    for (var i = 1; i <= 10; i++) {
+      await a.moveTo(mid - Offset(60.0 + i * 14, 0));
+      await b.moveTo(mid + Offset(60.0 + i * 14, 0));
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    await a.up();
+    await b.up();
+    await settle(t, 10);
+    expect(c.notebook.pages.first.strokes.length, 3);
+
+    // Undo the last stroke.
+    await t.tap(find.byTooltip('Undo').first);
+    await settle(t, 3);
+    expect(c.notebook.pages.first.strokes.length, 2);
+
+    // Back to the library, then the stats screen.
+    await t.pageBack();
+    await settle(t, 20);
+    expect(find.byType(NotebookScreen), findsNothing);
+    if (find.text('Study stats & exams').evaluate().isEmpty) {
+      await t.tap(find.byTooltip('Open navigation menu'));
+      await settle(t, 8);
+    }
+    await t.tap(find.text('Study stats & exams'));
+    await settle(t, 20);
+    expect(find.byType(StatsScreen), findsOneWidget);
+    await t.pageBack();
+    await settle(t, 10);
+
+    final saved = await store.loadNotebook(nb.id);
+    expect(saved?.pages.first.strokes.length, 2);
+  });
+}
