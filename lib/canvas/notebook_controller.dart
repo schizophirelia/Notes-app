@@ -349,6 +349,7 @@ class NotebookController extends ChangeNotifier {
     customHighlighterColors = [for (final c in p['customHighlighterColors'] as List? ?? []) c as int];
     presets = [for (final j in p['penPresets'] as List? ?? []) PenPreset.fromJson(j as List)];
     shapeSnap = p['shapeSnap'] as bool? ?? true;
+    hoverDot = p['hoverDot'] as bool? ?? false;
     smoothing = (p['smoothing'] as int? ?? 1).clamp(0, 2);
     pressureOn = p['pressure'] as bool? ?? true;
     // 'penOnly' replaced 'stylusOnly' when pen-only became the default.
@@ -379,6 +380,7 @@ class NotebookController extends ChangeNotifier {
     p['customHighlighterColors'] = customHighlighterColors;
     p['penPresets'] = [for (final x in presets) x.toJson()];
     p['shapeSnap'] = shapeSnap;
+    p['hoverDot'] = hoverDot;
     p['smoothing'] = smoothing;
     p['pressure'] = pressureOn;
     p['penStyle'] = penStyle.name;
@@ -528,6 +530,16 @@ class NotebookController extends ChangeNotifier {
     }
     selection = {};
     notifyListeners();
+  }
+
+  /// A dot under a pen hovering just above the glass, where it will land.
+  /// Off unless turned on in the pen settings.
+  bool hoverDot = false;
+
+  void toggleHoverDot() {
+    hoverDot = !hoverDot;
+    notifyListeners();
+    _savePenPrefs();
   }
 
   void toggleShapeSnap() {

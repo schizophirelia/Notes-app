@@ -43,14 +43,14 @@ void main() {
     expect(nb.pages.first.strokes.length, 1);
 
     // Later, a finger only scrolls (pen only is the default)...
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 700)));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1600)));
     await drag(tester, mid + const Offset(0, 120), PointerDeviceKind.touch);
     expect(nb.pages.first.strokes.length, 1);
 
     // ...until the person turns finger drawing on.
     await tester.tap(find.byTooltip('Pen only: fingers scroll and zoom'));
     await tester.pump();
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 700)));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1600)));
     await drag(tester, mid + const Offset(0, 200), PointerDeviceKind.touch);
     expect(nb.pages.first.strokes.length, 2);
 
@@ -82,18 +82,85 @@ void main() {
     await tester.pump();
     expect(tester.getTopLeft(page), isNot(top), reason: 'before the pen, the hand scrolls');
     final pen = await tester.startGesture(mid, kind: PointerDeviceKind.stylus, pointer: 8);
-    final scrolledTo = tester.getTopLeft(find.byKey(ValueKey(nb.pages.first.id)));
+    await tester.pump();
+    // It was the hand holding the pen: the page goes back to where it was.
+    expect(tester.getTopLeft(find.byKey(ValueKey(nb.pages.first.id))), top);
     for (var i = 1; i <= 6; i++) {
       await hand.moveBy(const Offset(0, -40));
       await pen.moveBy(const Offset(18, 3));
       await tester.pump();
     }
-    expect(tester.getTopLeft(find.byKey(ValueKey(nb.pages.first.id))), scrolledTo);
+    expect(tester.getTopLeft(find.byKey(ValueKey(nb.pages.first.id))), top);
     await pen.up();
     await hand.up();
     await tester.pump();
     expect(nb.pages.first.strokes.length, 1);
     await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('a hand that lands before the pen hovers is undone; the other hand still scrolls', (tester) async {
+    final nb = Notebook(title: 'Hands');
+    await openNotebook(tester, nb);
+    final mid = tester.getCenter(find.byType(NotebookScreen));
+    final page = find.byKey(ValueKey(nb.pages.first.id));
+    await drag(tester, mid, PointerDeviceKind.stylus); // the app now knows there is a pen
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1600)));
+    final top = tester.getTopLeft(page);
+
+    // The writing hand lands by the pen's spot and slides a little...
+    final hand = await tester.startGesture(mid + const Offset(60, 160), kind: PointerDeviceKind.touch, pointer: 30);
+    await hand.moveBy(const Offset(0, -20));
+    await hand.moveBy(const Offset(0, -20));
+    await tester.pump();
+    expect(tester.getTopLeft(page), isNot(top));
+    // ...then the pen hovers just above the glass: that was a palm.
+    final pen = TestPointer(31, PointerDeviceKind.stylus);
+    await tester.sendEventToBinding(pen.hover(mid + const Offset(10, 10)));
+    await tester.pump();
+    expect(tester.getTopLeft(page), top);
+    await hand.moveBy(const Offset(0, -60));
+    await tester.pump();
+    expect(tester.getTopLeft(page), top, reason: 'and it stays ignored');
+    await hand.up();
+
+    // Right after writing, a finger far from the pen (the other hand) scrolls.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 700)));
+    final other = await tester.startGesture(mid + const Offset(-600, 0), kind: PointerDeviceKind.touch, pointer: 32);
+    for (var i = 0; i < 4; i++) {
+      await other.moveBy(const Offset(0, -30));
+    }
+    await tester.pump();
+    expect(tester.getTopLeft(page).dy, lessThan(top.dy - 60));
+    await other.up();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('a touch that flattens out into a palm stops and puts the page back', (tester) async {
+    final nb = Notebook(title: 'Flatten');
+    await openNotebook(tester, nb);
+    final mid = tester.getCenter(find.byType(NotebookScreen));
+    final page = find.byKey(ValueKey(nb.pages.first.id));
+    final top = tester.getTopLeft(page);
+    Future<void> send(PointerEvent e) => tester.sendEventToBinding(e);
+    await send(PointerDownEvent(position: mid, kind: PointerDeviceKind.touch, pointer: 40, radiusMajor: 12));
+    var at = mid;
+    Future<void> move(double radius) async {
+      at += const Offset(0, -25);
+      await send(PointerMoveEvent(
+          position: at, delta: const Offset(0, -25), kind: PointerDeviceKind.touch, pointer: 40, radiusMajor: radius));
+    }
+
+    for (var i = 0; i < 3; i++) {
+      await move(12);
+    }
+    await tester.pump();
+    expect(tester.getTopLeft(page), isNot(top));
+    await move(90);
+    await tester.pump();
+    expect(tester.getTopLeft(page), top);
+    await send(PointerUpEvent(position: at, kind: PointerDeviceKind.touch, pointer: 40));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('two-finger tap undoes, three-finger tap redoes (when turned on)', (tester) async {

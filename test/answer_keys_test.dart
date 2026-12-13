@@ -411,7 +411,8 @@ void main() {
     expect(h.takeFor(const Duration(milliseconds: 100), 2), isEmpty); // used once
   });
 
-  testWidgets('a hovering pen shows where it will write; pressure can be turned off', (tester) async {
+  testWidgets('a hovering pen can show where it will write (off by default); pressure can be turned off',
+      (tester) async {
     tester.view.physicalSize = const Size(2944, 1840);
     tester.view.devicePixelRatio = 2.2;
     addTearDown(tester.view.reset);
@@ -422,6 +423,10 @@ void main() {
     final mid = tester.getCenter(find.byType(NotebookScreen));
     final pen = TestPointer(9, PointerDeviceKind.stylus);
     await tester.sendEventToBinding(pen.hover(mid));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('pen-hover')), findsNothing); // off unless turned on
+    c.toggleHoverDot();
+    await tester.sendEventToBinding(pen.hover(mid + const Offset(2, 2)));
     await tester.pump();
     expect(find.byKey(const ValueKey('pen-hover')), findsOneWidget);
     await tester.sendEventToBinding(pen.down(mid));

@@ -404,18 +404,70 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   bool _penSeen = false;
   DateTime _penActiveAt = DateTime(0);
   bool get _fingersDraw => !c.stylusOnly;
-  bool get _palmWindow => _penSeen && DateTime.now().difference(_penActiveAt).inMilliseconds < 600;
+  int get _sincePenMs => DateTime.now().difference(_penActiveAt).inMilliseconds;
+
+  /// Where the pen last was (hovering or writing), in viewport coordinates.
+  Offset? _penAt;
+
+  /// The writing hand rests within a hand's length of the pen tip; the other
+  /// hand scrolling is usually further away.
+  bool _nearPen(Offset p) => _penAt != null && (p - _penAt!).distance < 420;
+
+  /// Just after the pen was near, a touch is taken for the hand holding it:
+  /// any touch in the first half second, and one close to the pen for a
+  /// second and a half. A finger away from the pen still scrolls.
+  bool _palmWindowAt(Offset p) => _penSeen && (_sincePenMs < 500 || (_sincePenMs < 1500 && _nearPen(p)));
 
   /// Touches judged to be a hand: ignored until they lift.
   final Set<int> _ignored = {};
 
-  /// A contact much bigger than a fingertip is the side of a hand.
+  /// A contact much bigger than a fingertip (about 15 mm across or more) is
+  /// the side of a hand. Checked when it lands and again as it moves, since
+  /// a palm often touches down small and then flattens.
   static bool isPalmContact(PointerEvent e) =>
-      e.kind == PointerDeviceKind.touch && (e.radiusMajor > 110 || e.size > 0.5);
+      e.kind == PointerDeviceKind.touch && (e.radiusMajor > 48 || e.size > 0.35);
+
+  /// Where the view was when the current finger gesture began, so that if it
+  /// turns out to be a hand (the pen arrives, or the contact grows), the page
+  /// goes back to where it was instead of staying moved.
+  ({Offset offset, double scale, DateTime at})? _viewAtTouch;
+
+  /// The touches so far were a hand, not fingers: forget them and undo any
+  /// scrolling or zooming they caused.
+  void _rejectTouchesAsPalm({bool restore = true}) {
+    if (_touches.isEmpty) return;
+    if (_toolPointer != null && _touches.containsKey(_toolPointer)) _cancelToolGesture();
+    _ignored.addAll(_touches.keys);
+    _touches.clear();
+    _trackers.clear();
+    _tapGestureAt = null;
+    _fingerDownAt = null;
+    _pinchFocal = null;
+    final v = _viewAtTouch;
+    _viewAtTouch = null;
+    if (restore && v != null && DateTime.now().difference(v.at).inMilliseconds < 2500) {
+      _ticker.stop();
+      _glide = null;
+      _scale = v.scale;
+      _offset = v.offset;
+      _moved();
+    }
+  }
 
   void _notePen(PointerEvent e) {
     if (!_isStylus(e)) return;
     _penActiveAt = DateTime.now();
+    _penAt = e.localPosition;
+    // The pen came near while a "finger" close to it had just started moving
+    // the page: that was the writing hand resting on the glass.
+    final v = _viewAtTouch;
+    if (_touches.isNotEmpty &&
+        _toolPointer == null &&
+        v != null &&
+        DateTime.now().difference(v.at).inMilliseconds < 1500 &&
+        _touches.values.any(_nearPen)) {
+      _rejectTouchesAsPalm();
+    }
     if (_penSeen) return;
     _penSeen = true;
     c.penDetected();
@@ -430,7 +482,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   void _onHover(PointerHoverEvent e) {
     _notePen(e);
     // A pen hovering just above the screen shows where its tip will land.
-    final show = _isStylus(e) && (c.tool == Tool.pen || c.tool == Tool.highlighter);
+    final show = c.hoverDot && _isStylus(e) && (c.tool == Tool.pen || c.tool == Tool.highlighter);
     _hoverAt.value = show ? e.localPosition : null;
   }
 
@@ -486,18 +538,16 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     _notePen(e);
     final local = e.localPosition;
     final touch = e.kind == PointerDeviceKind.touch;
-    if (touch && (_palmWindow || (_toolPointer != null && _penSeen) || isPalmContact(e))) {
+    if (touch && (_palmWindowAt(local) || (_toolPointer != null && _penSeen) || isPalmContact(e))) {
       _ignored.add(e.pointer); // palm
       return;
     }
     if (_isStylus(e) && _touches.isNotEmpty) {
       // The hand landed first (moving the page, or drawing when fingers may
       // draw): the pen wins and the hand is ignored from here on.
-      if (_toolPointer != null && _touches.containsKey(_toolPointer)) _cancelToolGesture();
-      _ignored.addAll(_touches.keys);
-      _touches.clear();
-      _trackers.clear();
-      _tapGestureAt = null;
+      // Undo what the touches did only if they were by the pen (the hand
+      // holding it), not the other hand scrolling.
+      _rejectTouchesAsPalm(restore: _touches.values.any(_nearPen));
     }
     if (touch) _noteTouchDown(e);
     final canUseTool = _toolPointer == null &&
@@ -508,6 +558,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
         // A second finger while a finger was drawing means "pinch": cancel it.
         if (_toolPointer != null && _mode != _Mode.navigate && _fingersDraw) _cancelToolGesture();
         if (_touches.isEmpty) {
+          _viewAtTouch = (offset: _offset, scale: _scale, at: DateTime.now());
           _panAxis = null;
           _panDecided = false;
           _panTravel = Offset.zero;
@@ -608,6 +659,10 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   void _onMove(PointerMoveEvent e) {
     _notePen(e);
     if (_ignored.contains(e.pointer)) return;
+    if (isPalmContact(e) && _touches.containsKey(e.pointer)) {
+      _rejectTouchesAsPalm(); // it flattened out: a hand, not a finger
+      return;
+    }
     final local = e.localPosition;
     final start = _touchStart[e.pointer];
     if (start != null && (local - start).distance > 14) _tapMoved = true;
