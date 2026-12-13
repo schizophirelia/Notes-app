@@ -23,13 +23,18 @@ class GoogleAuth {
     _ready = true;
   }
 
-  static DriveError _explain(GoogleSignInException e) => DriveError(switch (e.code) {
-        GoogleSignInExceptionCode.canceled =>
-          'Sign-in was cancelled. If you did pick an account, the Google Cloud setup may not match this app yet.',
-        GoogleSignInExceptionCode.clientConfigurationError =>
-          'Google sign-in is not set up correctly for this app (check the Android client and SHA-1).',
-        _ => 'Google sign-in failed: ${e.description ?? e.code.name}',
-      });
+  static DriveError _explain(GoogleSignInException e) {
+    final detail = e.description == null || e.description!.isEmpty ? e.code.name : '${e.code.name}: ${e.description}';
+    return DriveError(switch (e.code) {
+      GoogleSignInExceptionCode.canceled =>
+        'Sign-in didn\'t finish. If Google said "Google hasn\'t verified this app", '
+            'tap Continue (it\'s your own app, still in testing), then allow Drive access and tick every box. '
+            'If it was something else, send Claude this: $detail',
+      GoogleSignInExceptionCode.clientConfigurationError =>
+        'Google sign-in is not set up correctly for this app (check the Android client and SHA-1). Details: $detail',
+      _ => 'Google sign-in failed ($detail).',
+    });
+  }
 
   /// Interactive sign-in from a button press. Returns the account email.
   Future<String> signIn() async {
