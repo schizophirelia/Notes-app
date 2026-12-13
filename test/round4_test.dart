@@ -104,6 +104,40 @@ void main() {
     expect(find.text('New page'), findsOneWidget);
   });
 
+  testWidgets('a finger scrolling down the page goes straight down, not side to side', (tester) async {
+    final nb = Notebook(title: 'Scroll');
+    await open(tester, nb);
+    final page = find.byKey(ValueKey(nb.pages.first.id));
+    final mid = tester.getCenter(find.byType(NotebookScreen));
+    Future<void> pinch(double from, double to) async {
+      final a = await tester.startGesture(mid - Offset(from, 0), kind: PointerDeviceKind.touch, pointer: 51);
+      final b = await tester.startGesture(mid + Offset(from, 0), kind: PointerDeviceKind.touch, pointer: 52);
+      for (var i = 1; i <= 8; i++) {
+        final d = from + (to - from) * i / 8;
+        await a.moveTo(mid - Offset(d, 0));
+        await b.moveTo(mid + Offset(d, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await a.up();
+      await b.up();
+      await tester.pumpAndSettle();
+    }
+
+    await pinch(100, 250); // zoomed in, so the page could move sideways too
+    final before = tester.getRect(page).topLeft;
+    // A mostly-downward drag that wobbles left and right.
+    final g = await tester.startGesture(mid, kind: PointerDeviceKind.touch, pointer: 53);
+    for (var i = 1; i <= 12; i++) {
+      await g.moveTo(mid + Offset(i.isEven ? 12 : -12, -i * 20.0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await tester.pumpAndSettle();
+    final after = tester.getRect(page).topLeft;
+    expect(after.dy, lessThan(before.dy - 150)); // it scrolled
+    expect((after.dx - before.dx).abs(), lessThan(14)); // without sliding sideways
+  });
+
   testWidgets('you can zoom out past the page; too far springs back, and zoom in holds', (tester) async {
     final nb = Notebook(title: 'Zoom');
     await open(tester, nb);

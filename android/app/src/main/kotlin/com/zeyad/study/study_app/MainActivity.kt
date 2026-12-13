@@ -137,7 +137,41 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onResume() {
         super.onResume()
         useFastestRefreshRate() // some tablets drop back to 60 Hz after sleep
+        noSystemHandwriting()
     }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) noSystemHandwriting()
+    }
+
+    /**
+     * Android 13+ turns pen strokes into typed text whenever a text field is
+     * connected to the keyboard, and to Android the whole Flutter screen is
+     * that field. Writing on the page then drew a thin system line, threw the
+     * stroke away and opened the keyboard. Notes has its own ink, so that is
+     * off for every view in the window (the keyboard still opens normally
+     * when typing with the text tool).
+     */
+    private fun noSystemHandwriting() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val root = window?.decorView ?: return
+        fun off(v: android.view.View) {
+            if (v.isAutoHandwritingEnabled) v.isAutoHandwritingEnabled = false
+            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) off(v.getChildAt(i))
+        }
+        try {
+            off(root)
+            if (!handwritingWatch) {
+                handwritingWatch = true
+                // Flutter can add views later (platform views, dialogs' surfaces).
+                root.viewTreeObserver.addOnGlobalLayoutListener { try { off(root) } catch (_: Exception) {} }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private var handwritingWatch = false
 
     /**
      * Android keeps apps at 60 Hz unless they ask. Lenovo Tab P11 Pro / P12 /

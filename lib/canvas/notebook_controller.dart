@@ -546,7 +546,7 @@ class NotebookController extends ChangeNotifier {
   void setTool(Tool t) {
     tool = t;
     if (t != Tool.lasso) selection = {};
-    if (t != Tool.text) editingTextId = null;
+    if (t != Tool.text && editingTextId != null) finishTextEdit();
     notifyListeners();
   }
 
@@ -729,47 +729,40 @@ class NotebookController extends ChangeNotifier {
   /// The last few raw pen positions with their times, newest last.
   final List<(Offset, double)> _raw = [];
 
-  /// A short guessed bit of line from the ink to just ahead of the pen tip,
-  /// so the ink doesn't trail behind it. Redrawn with every pen sample and
-  /// never saved.
+  /// The last bit of line, from the smoothed ink to where the pen really
+  /// is, so the ink never trails behind the tip. It is never a guess past
+  /// the pen (a guess that overshot and pulled back felt like the line
+  /// snapping). Redrawn with every pen sample and never saved.
   final List<InkPoint> predicted = [];
-
-  /// How far ahead to guess, in milliseconds (about a frame and a bit).
-  static const predictAheadMs = 18.0;
 
   void _predict(double minStep) {
     predicted.clear();
     final tool = liveStroke?.tool;
-    // Only solid ink: on see-through ink the guessed bit would show as a
+    // Only solid ink: on see-through ink the extra bit would show as a
     // darker overlap.
-    if (strokeGuide != null || _raw.length < 3 || (tool != StrokeTool.pen && tool != StrokeTool.fountain)) return;
-    final (pn, tn) = _raw.last;
-    // Speed over the last ~25 ms, so one noisy sample can't fling it.
-    var k = _raw.length - 2;
-    while (k > 0 && tn - _raw[k].$2 < 25) {
-      k--;
-    }
-    final (p0, t0) = _raw[k];
-    final dt = tn - t0;
-    if (dt < 4) return;
-    final v = (pn - p0) / dt;
-    if (v.distance * 1000 < 40 * minStep) return; // barely moving: nothing to hide
-    var ahead = v * predictAheadMs;
-    final cap = 60 * minStep; // about 20 screen pixels
-    if (ahead.distance > cap) ahead = ahead / ahead.distance * cap;
-    predicted
-      ..add(InkPoint(pn.dx, pn.dy, _pressure))
-      ..add(InkPoint(pn.dx + ahead.dx, pn.dy + ahead.dy, _pressure));
+    if (strokeGuide != null || _filter == null || _raw.isEmpty) return;
+    if (tool != StrokeTool.pen && tool != StrokeTool.fountain) return;
+    final pn = _raw.last.$1;
+    final l = liveStroke!.points.last;
+    if ((Offset(l.x, l.y) - pn).distance < minStep) return;
+    predicted.add(InkPoint(pn.dx, pn.dy, _pressure));
   }
+
+  /// How long the pen must rest before a drawing becomes a clean shape, and
+  /// how big it must be: small letters (an "o", an "l") never snap.
+  static const snapHoldMs = 800;
+  static const snapMinSize = 60.0;
 
   /// Holding the pen still for a moment at the end of a stroke turns it
   /// into a clean line, circle, rectangle, triangle or polygon.
   void _armHold() {
     _holdTimer?.cancel();
     if (!shapeSnap || tool != Tool.pen) return;
-    _holdTimer = Timer(const Duration(milliseconds: 550), () {
+    _holdTimer = Timer(const Duration(milliseconds: snapHoldMs), () {
       final s = liveStroke;
       if (s == null || s.points.length < 6) return;
+      final b = s.bounds;
+      if (math.max(b.width, b.height) < snapMinSize) return;
       final shape = recognizeShape([for (final p in s.points) p.offset]);
       if (shape == null) return;
       final pr = s.points.map((p) => p.pressure).reduce((a, b) => a + b) / s.points.length;

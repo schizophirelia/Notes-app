@@ -13,6 +13,7 @@ import '../models/models.dart';
 import 'notebook_controller.dart';
 import 'painters.dart';
 import 'pen_history.dart';
+import '../widgets/keyboard.dart';
 
 const double kPageGap = 28;
 
@@ -361,8 +362,11 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     }
     if (px.distance < 200) return;
     _glide = null;
-    _flingX = FrictionSimulation(0.12, _offset.dx, px.dx);
-    _flingY = FrictionSimulation(0.12, _offset.dy, px.dy);
+    // The glide keeps to the scroll's direction too.
+    final vx = _panAxis == Axis.vertical ? 0.0 : px.dx;
+    final vy = _panAxis == Axis.horizontal ? 0.0 : px.dy;
+    _flingX = FrictionSimulation(0.12, _offset.dx, vx);
+    _flingY = FrictionSimulation(0.12, _offset.dy, vy);
     _flingStart = null;
     _ticker
       ..stop()
@@ -503,6 +507,11 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       if (touch) {
         // A second finger while a finger was drawing means "pinch": cancel it.
         if (_toolPointer != null && _mode != _Mode.navigate && _fingersDraw) _cancelToolGesture();
+        if (_touches.isEmpty) {
+          _panAxis = null;
+          _panDecided = false;
+          _panTravel = Offset.zero;
+        }
         _fingerDownAt = _touches.isEmpty ? local : null;
         _touches[e.pointer] = local;
         _trackers[e.pointer] = VelocityTracker.withKind(e.kind)..addPosition(e.timeStamp, local);
@@ -512,6 +521,9 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
     final (index, p) = _hit(local);
     if (index != c.pageIndex) c.activatePage(index);
+    // Writing on the page never leaves a text field listening: the keyboard
+    // only comes up for the text tool.
+    if (c.tool != Tool.text) dropTextFocus();
     _toolPointer = e.pointer;
     _downAt = local;
     _docDownAt = p;
@@ -639,12 +651,30 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     _navigate(before, _touches);
   }
 
+  /// One-finger scrolling sticks to the direction it started in, so going
+  /// down the page doesn't drift left and right. Decided after a short move.
+  Axis? _panAxis;
+  bool _panDecided = false;
+  Offset _panTravel = Offset.zero;
+
   void _navigate(Map<int, Offset> before, Map<int, Offset> after) {
     if (after.length == 1) {
-      _offset += after.values.first - before.values.first;
+      var d = after.values.first - before.values.first;
+      if (!_panDecided) {
+        _panTravel += d;
+        if (_panTravel.distance > 14) {
+          _panDecided = true;
+          final ax = _panTravel.dx.abs(), ay = _panTravel.dy.abs();
+          _panAxis = ay > ax * 1.4 ? Axis.vertical : (ax > ay * 1.4 ? Axis.horizontal : null);
+        }
+      }
+      if (_panAxis == Axis.vertical) d = Offset(0, d.dy);
+      if (_panAxis == Axis.horizontal) d = Offset(d.dx, 0);
+      _offset += d;
       _moved();
       return;
     }
+    _panAxis = null; // pinching: free movement
     final ids = after.keys.take(2).toList();
     final a0 = before[ids[0]]!, b0 = before[ids[1]]!;
     final a1 = after[ids[0]]!, b1 = after[ids[1]]!;
@@ -1258,6 +1288,7 @@ class _TextEditorState extends State<_TextEditor> {
         controller: _ctl,
         autofocus: true,
         maxLines: null,
+        stylusHandwritingEnabled: false,
         style: _style(widget.block),
         decoration: const InputDecoration.collapsed(hintText: 'Type here'),
         onChanged: (v) {

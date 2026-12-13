@@ -65,7 +65,7 @@ class OneEuro2D {
 
   /// [level] 1 is light, 2 is strong (the pen panel's smoothing setting).
   factory OneEuro2D.forLevel(int level) =>
-      level >= 2 ? OneEuro2D(minCutoff: 3.0, beta: 0.04) : OneEuro2D(minCutoff: 6.0, beta: 0.08);
+      level >= 2 ? OneEuro2D(minCutoff: 4.0, beta: 0.06) : OneEuro2D(minCutoff: 10.0, beta: 0.2);
 
   /// Cutoff in Hz when the pen is still, and how fast it rises with speed
   /// (in page units per second).

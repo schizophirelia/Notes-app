@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:material_ui/material_ui.dart';
+import '../widgets/keyboard.dart';
 
 import '../canvas/notebook_controller.dart';
 import '../math/calculator.dart';
@@ -29,6 +30,8 @@ Future<void> runCalculator(BuildContext context, NotebookController c) async {
   }
   if (!context.mounted) return;
   await showDialog<void>(context: context, builder: (_) => CalcDialog(c: c, ink: ink));
+  // Nothing keeps listening for typing once the calculator closes.
+  dropTextFocusSoon();
 }
 
 class _DownloadDialog extends StatefulWidget {
@@ -210,6 +213,7 @@ class _CalcDialogState extends State<CalcDialog> {
               key: const ValueKey('calc-edit'),
               controller: _edit,
               autofocus: true,
+              stylusHandwritingEnabled: false,
               maxLines: 3,
               minLines: 1,
               style: const TextStyle(fontFamily: 'monospace'),

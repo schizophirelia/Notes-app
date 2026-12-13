@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
@@ -334,15 +335,18 @@ void main() {
     expect(saved.last, raw.last); // and it ends where the pen lifted
   });
 
-  test('pen ink is drawn a little ahead of the tip, never saved', () {
-    final c = NotebookController(Notebook(title: 'predict'), tempStore())..smoothing = 0;
+  test('pen ink reaches the tip without guessing past it, never saved', () {
+    final c = NotebookController(Notebook(title: 'predict'), tempStore())..smoothing = 1;
     c.beginStroke(const Offset(0, 0), 0.5, timeMs: 0);
     for (var i = 1; i <= 10; i++) {
       c.extendStroke(Offset(i * 4.0, 0), 0.5, timeMs: i * 8.0);
+      // The tail ends exactly at the pen, never beyond it.
+      for (final p in c.predicted) {
+        expect(p.x, lessThanOrEqualTo(i * 4.0 + 1e-9));
+      }
     }
-    expect(c.predicted, hasLength(2));
-    expect(c.predicted.last.x, greaterThan(40)); // ahead of the last real point
-    expect(c.predicted.last.x, lessThan(40 + 60 * 0.8 + 0.01)); // but not far
+    expect(c.predicted, hasLength(1));
+    expect(c.predicted.last.x, 40); // the smoothed ink lags; the tail fills the gap
     c.endStroke();
     expect(c.predicted, isEmpty);
     expect(c.page.strokes.last.points.last.x, 40);
@@ -354,6 +358,46 @@ void main() {
     }
     expect(c.predicted, isEmpty); // see-through ink would show the overlap
     c.endStroke();
+  });
+
+  testWidgets('a small letter held still never snaps into a shape; a big drawing does', (tester) async {
+    final c = NotebookController(Notebook(title: 'snap'), tempStore())..smoothing = 0;
+    var snaps = 0;
+    c.onShapeSnapped = () => snaps++;
+    List<Offset> circle(double r) => [
+          for (var i = 0; i <= 40; i++)
+            Offset(200 + r * math.cos(i / 40 * 2 * math.pi), 200 + r * math.sin(i / 40 * 2 * math.pi)),
+        ];
+    // A small "o", 20 units across, then the pen rests.
+    c.beginStroke(circle(10).first, 0.5);
+    for (final p in circle(10).skip(1)) {
+      c.extendStroke(p, 0.5, minStep: 0.1);
+    }
+    await tester.pump(const Duration(milliseconds: 1500));
+    expect(snaps, 0); // still handwriting
+    c.endStroke();
+
+    // A big circle with a short pause: not yet. A real rest: it snaps.
+    c.beginStroke(circle(80).first, 0.5);
+    for (final p in circle(80).skip(1)) {
+      c.extendStroke(p, 0.5);
+    }
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(snaps, 0);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(snaps, 1);
+    c.endStroke();
+    await tester.pump(const Duration(seconds: 2)); // let the save run
+  });
+
+  test('switching away from the text tool closes the open text box', () {
+    final c = NotebookController(Notebook(title: 'text'), tempStore());
+    c.setTool(Tool.text);
+    c.tapText(const Offset(100, 100));
+    c.updateText(c.editingTextId!, 'hello');
+    c.setTool(Tool.pen);
+    expect(c.editingTextId, isNull);
+    expect(c.page.texts.single.text, 'hello');
   });
 
   test('pen samples Android packs between move events are handed back in order', () {
