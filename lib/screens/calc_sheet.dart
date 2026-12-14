@@ -114,6 +114,12 @@ class _CalcDialogState extends State<CalcDialog> {
   bool _editing = false;
   final _edit = TextEditingController();
 
+  /// Other ways the maths could be read, to pick from with one tap.
+  List<String> _others = const [];
+
+  /// The reading being worked out now.
+  String _shown = '';
+
   @override
   void initState() {
     super.initState();
@@ -128,8 +134,10 @@ class _CalcDialogState extends State<CalcDialog> {
 
   Future<void> _start() async {
     try {
-      final latex = await mathReader.read(widget.ink);
+      final all = await readMaths(widget.ink);
+      final latex = all.isEmpty ? '' : all.first;
       if (!mounted) return;
+      _others = all.skip(1).toList();
       if (latex.trim().isEmpty) {
         setState(() => _error = 'No maths found there. Try circling it again, a little larger.');
         return;
@@ -141,8 +149,10 @@ class _CalcDialogState extends State<CalcDialog> {
   }
 
   Future<void> _work(String latex) async {
+    _shown = latex;
     setState(() {
       _stage = 'Working it out…';
+      _calc = null;
       _error = null;
     });
     try {
@@ -197,6 +207,29 @@ class _CalcDialogState extends State<CalcDialog> {
     final pal = context.pal;
     final calc = _calc;
     final error = _error ?? calc?.error;
+    final others = <Widget>[
+      if (!_editing && _others.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Text('Or did you write', style: TextStyle(color: pal.muted, fontSize: 13)),
+        const SizedBox(height: 4),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final o in _others)
+            OutlinedButton(
+              key: const ValueKey('calc-other'),
+              onPressed: () {
+                final was = _shown;
+                setState(() => _others = [for (final x in _others) x == o ? was : x]);
+                _work(o);
+              },
+              child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Math.tex(o,
+                      textStyle: const TextStyle(fontSize: 18),
+                      onErrorFallback: (_) => Text(o, style: const TextStyle(fontSize: 14)))),
+            ),
+        ]),
+      ],
+    ];
     final Widget body;
     if (calc == null && error == null) {
       body = Row(children: [
@@ -239,11 +272,13 @@ class _CalcDialogState extends State<CalcDialog> {
               Expanded(child: _tex(calc.latex, 22)),
               TextButton(onPressed: () => setState(() => _editing = true), child: const Text('Fix')),
             ]),
+          ...others,
           const Divider(height: 28),
         ],
-        if (error != null)
-          Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error))
-        else if (calc != null) ...[
+        if (error != null) ...[
+          Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          if (calc == null) ...others,
+        ] else if (calc != null) ...[
           Text('Answer', style: TextStyle(color: pal.muted, fontSize: 13)),
           const SizedBox(height: 6),
           _tex(calc.answerTex, 26, color: const Color(kCalcInk)),

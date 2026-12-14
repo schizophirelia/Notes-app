@@ -62,8 +62,18 @@ class InkLayoutReader {
         for (final s in left)
           if (s != bar && over(s) && s.r.center.dy > y && s.r.top - y < 1.6 * charH && s.r.top > y - 0.2 * charH) s
       ];
+      // ÷ is a short bar with a dot above and below.
+      bool dot(_S s) => math.max(s.r.width, s.r.height) < 0.35 * charH;
+      if (above.isNotEmpty && below.isNotEmpty && above.every(dot) && below.every(dot)) {
+        left
+          ..remove(bar)
+          ..removeWhere(above.contains)
+          ..removeWhere(below.contains);
+        items.add(_Item.sym(r'\div', [bar, ...above, ...below]));
+        continue;
+      }
       // "=" is two flat lines: a real fraction has some writing on each side.
-      if (!above.any((s) => !s.flat) || !below.any((s) => !s.flat)) continue;
+      if (!above.any((s) => !s.flat && !dot(s)) || !below.any((s) => !s.flat && !dot(s))) continue;
       // The bar must be about as wide as what it divides.
       final num = _bounds(above), den = _bounds(below);
       if (bar.r.width < 0.5 * math.min(num.width, den.width)) continue;
@@ -96,7 +106,8 @@ class InkLayoutReader {
               !t.flat &&
               (t.r.right - bar.r.left).abs() < 0.35 * charH &&
               (t.r.top - bar.r.top).abs() < 0.4 * charH &&
-              t.r.bottom > bar.r.bottom + 0.5 * charH)
+              t.r.bottom > bar.r.bottom + 0.5 * charH &&
+              _isTick(t))
           .toList();
       if (ticks.isEmpty) continue;
       final tick = ticks.first;
@@ -109,7 +120,7 @@ class InkLayoutReader {
               o.r.top >= bar.r.top - 0.1 * charH)
             o
       ];
-      if (under.isEmpty) continue;
+      if (!under.any((o) => !o.flat)) continue;
       left
         ..remove(bar)
         ..remove(tick)
@@ -170,6 +181,9 @@ class InkLayoutReader {
           final n = await _expr(it.top, _charHeight(it.top));
           final d = await _expr(it.bottom, _charHeight(it.bottom));
           out.write(' \\frac{$n}{$d} ');
+        case _Kind.sym:
+          await flush();
+          out.write(' ${it.tex} ');
         case _Kind.root:
           await flush();
           out.write(' \\sqrt{${await _expr(it.top, _charHeight(it.top))}} ');
@@ -211,7 +225,18 @@ class InkLayoutReader {
     if (l == null || r == null) return false;
     // ...and its lowest point is on the left half (the tick).
     final low = s.s.points.reduce((a, b) => a.y > b.y ? a : b);
-    return r - l >= 0.5 * s.r.width && low.x < s.r.left + 0.55 * s.r.width;
+    // A Γ (the start of a π) bottoms out at its very left edge; a √ dips
+    // a little way in, after its small tick.
+    final w = s.r.width;
+    return r - l >= 0.5 * w && low.x < s.r.left + 0.55 * w && low.x > s.r.left + 0.06 * w;
+  }
+
+  /// The first stroke of a two-stroke √: its top is at its right end, where
+  /// the bar starts, and its lowest point is right of its start.
+  static bool _isTick(_S t) {
+    final top = t.s.points.reduce((a, b) => a.y < b.y ? a : b);
+    final low = t.s.points.reduce((a, b) => a.y > b.y ? a : b);
+    return top.x >= t.r.left + 0.65 * t.r.width && low.x > t.r.left + 0.1 * t.r.width;
   }
 
   static Rect _bounds(List<_S> ss) => ss.map((s) => s.r).reduce((a, b) => a.expandToInclude(b));
@@ -224,7 +249,7 @@ class InkLayoutReader {
   }
 }
 
-enum _Kind { plain, frac, root }
+enum _Kind { plain, frac, root, sym }
 
 class _S {
   _S(this.s, this.order) : r = _rectOf(s) {
@@ -266,7 +291,16 @@ class _Item {
         r = [sign, if (bar != null) bar, ...top].map((s) => s.r).reduce((a, b) => a.expandToInclude(b)),
         axis = [sign, if (bar != null) bar, ...top].map((s) => s.r).reduce((a, b) => a.expandToInclude(b)).center.dy;
 
+  /// A sign read from its layout, e.g. ÷.
+  _Item.sym(this.tex, this.top)
+      : kind = _Kind.sym,
+        s = null,
+        bottom = const [],
+        r = top.map((s) => s.r).reduce((a, b) => a.expandToInclude(b)),
+        axis = top.map((s) => s.r).reduce((a, b) => a.expandToInclude(b)).center.dy;
+
   final _Kind kind;
+  String tex = '';
   final _S? s;
   final List<_S> top, bottom;
   final Rect r;

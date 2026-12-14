@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:study_app/canvas/notebook_controller.dart';
+import 'package:study_app/canvas/painters.dart';
 import 'package:study_app/data/local_store.dart';
 import 'package:study_app/models/models.dart';
 import 'package:study_app/screens/notebook_screen.dart';
@@ -71,6 +72,44 @@ void main() {
     await eraser.up();
     await tester.pump(const Duration(seconds: 2));
     expect(nb.pages.first.strokes, isEmpty);
+  });
+
+  testWidgets('after scrolling to another page with a finger, the pen draws there at once', (tester) async {
+    tester.view.physicalSize = const Size(2944, 1840);
+    tester.view.devicePixelRatio = 2.2;
+    addTearDown(tester.view.reset);
+    final nb = Notebook(title: 'Pages')..pages.addAll([NotePage(), NotePage()]);
+    await tester.pumpWidget(MaterialApp(home: NotebookScreen(notebook: nb, store: tempStore())));
+    await tester.pumpAndSettle();
+    final c = (tester.state(find.byType(NotebookScreen)) as dynamic).c as NotebookController;
+    expect(c.pageIndex, 0);
+    final mid = tester.getCenter(find.byType(NotebookScreen));
+    // Scroll down about a page and a half with one finger.
+    for (var k = 0; k < 3; k++) {
+      final f = await tester.startGesture(mid + const Offset(0, 300), kind: PointerDeviceKind.touch);
+      for (var i = 1; i <= 12; i++) {
+        await f.moveTo(mid + Offset(0, 300 - i * 50.0));
+        await tester.pump(const Duration(milliseconds: 8));
+      }
+      await f.up();
+      await tester.pumpAndSettle();
+    }
+    final pen = await tester.startGesture(mid, kind: PointerDeviceKind.stylus);
+    await tester.pump();
+    await pen.moveTo(mid + const Offset(20, 5));
+    await tester.pump();
+    await pen.moveTo(mid + const Offset(40, 10));
+    await tester.pump();
+    final writingOn = c.pageIndex;
+    expect(writingOn, greaterThan(0));
+    expect(c.liveStroke, isNotNull);
+    // The live ink layer is on the page being written on, before the pen lifts.
+    final overlay = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is OverlayPainter);
+    expect(overlay, findsOneWidget);
+    expect(tester.getRect(overlay).contains(mid + const Offset(20, 5)), isTrue);
+    await pen.up();
+    await tester.pump(const Duration(seconds: 2));
+    expect(nb.pages[writingOn].strokes, hasLength(1));
   });
 
   test('pressure feel: soft gives a fuller line for a light press, firm a thinner one', () {

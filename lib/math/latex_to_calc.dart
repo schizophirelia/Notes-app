@@ -125,7 +125,7 @@ const _greek = {
 
 /// Reads [latex] as a question for the calculator.
 CalcQuery latexToCalc(String latex) {
-  var toks = latexTokens(latex).where((t) => !_ignored.contains(t)).toList();
+  var toks = _handwritingFixes(latexTokens(latex).where((t) => !_ignored.contains(t)).toList());
   // "2 + 3 =" asks for the value: drop a trailing equals sign (and a "?").
   while (toks.isNotEmpty && (toks.last == '=' || toks.last == '?' || toks.last == '.')) {
     toks = toks.sublist(0, toks.length - 1);
@@ -155,6 +155,41 @@ CalcQuery latexToCalc(String latex) {
   final kind = p.topKind ?? (p.letters(toks).isEmpty ? CalcKind.value : CalcKind.simplify);
   return CalcQuery(kind == CalcKind.simplify ? 'simplify($expr)' : expr, kind, variable: p.topVariable);
 }
+
+bool _isDigit(String? t) => t != null && t.length == 1 && t.codeUnitAt(0) >= 48 && t.codeUnitAt(0) <= 57;
+
+/// Things people write by hand that LaTeX would write differently:
+/// "3 x 4" (x between numbers means times), "12 : 4" (divide), "10 %"
+/// (per cent) and "2,5" (decimal comma).
+List<String> _handwritingFixes(List<String> t) {
+  final out = <String>[];
+  for (var k = 0; k < t.length; k++) {
+    final tok = t[k];
+    final prev = out.isEmpty ? null : out.last;
+    final next = k + 1 < t.length ? t[k + 1] : null;
+    final afterNumber = _isDigit(prev) || prev == ')';
+    final beforeNumber = _isDigit(next) || next == '(' || next == '-';
+    if ((tok == 'x' || tok == 'X') && _isDigit(prev) && _isDigit(next)) {
+      out.add(r'\times');
+    } else if (tok == ':' && afterNumber && beforeNumber) {
+      out.add(r'\div');
+    } else if ((tok == r'\%' || tok == '%') && afterNumber) {
+      out.addAll([r'\div', '1', '0', '0']);
+    } else if (tok == ',' && _isDigit(prev) && _isDigit(next) && !_listOfNumbers(t)) {
+      out.add('.');
+    } else if (tok == '{' && next == ',' && k + 2 < t.length && t[k + 2] == '}' && _isDigit(prev)) {
+      out.add('.'); // 2{,}5
+      k += 2;
+    } else {
+      out.add(tok);
+    }
+  }
+  return out;
+}
+
+/// A comma inside a function call such as \max(2,5) or \gcd(12,18) separates numbers.
+bool _listOfNumbers(List<String> t) =>
+    t.any((x) => x == r'\max' || x == r'\min' || x == r'\gcd' || x == r'\binom' || x == '_');
 
 class _Parser {
   _Parser(this.t);

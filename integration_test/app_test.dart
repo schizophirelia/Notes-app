@@ -184,5 +184,15 @@ void main() {
     // ignore: avoid_print
     print('MATHREADCALC: ${calc.answerText} ${calc.error ?? ''}');
     expect(calc.answerText, '= 5');
+
+    // The app's reader (strokes + picture) on a sum with precedence.
+    final ink2 = neat.write('2+3x4', const Offset(40, 40), height: 40);
+    final all = await readMaths(ink2);
+    // ignore: avoid_print
+    print('MATHHYBRID: $all');
+    final calc2 = await calculateLatex(all.first);
+    // ignore: avoid_print
+    print('MATHHYBRIDCALC: ${calc2.answerText} ${calc2.error ?? ''}');
+    expect(calc2.answerText, '= 14');
   }, timeout: const Timeout(Duration(minutes: 10)));
 }

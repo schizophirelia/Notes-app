@@ -8,6 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/models.dart';
+import '../search/handwriting.dart';
+import 'ink_layout.dart';
+import 'latex_to_calc.dart';
 
 /// Reads handwritten maths as LaTeX with Texo (FormulaNet, AGPL-3.0,
 /// github.com/alephpi/Texo), an open-source model that runs on the tablet.
@@ -163,5 +166,81 @@ Future<Float32List> mathPixels(List<Stroke> ink) async {
   return out;
 }
 
+/// Reads maths two ways at once and keeps the better reading:
+///  * [InkLayoutReader]: the pen strokes themselves, read by Google's
+///    handwriting recognizer (ML Kit), plus a layout pass for fractions,
+///    roots and powers. Very good at digits and signs.
+///  * Texo ([DeviceMathReader]): a picture of the ink. Knows integrals,
+///    limits, sums and other layouts the stroke reader doesn't.
+class HybridMathReader implements MathReader {
+  HybridMathReader(this.picture, this.strokes);
+  final MathReader picture;
+
+  /// The stroke reader, or null where ML Kit isn't available.
+  final InkLayoutReader? strokes;
+
+  @override
+  Future<bool> hasModel() => picture.hasModel();
+
+  @override
+  Future<void> download({void Function(double)? onProgress}) => picture.download(onProgress: onProgress);
+
+  @override
+  Future<String> read(List<Stroke> ink) async => (await readings(ink)).first;
+
+  /// The readings worth showing, best first: the one [chooseReading] picks,
+  /// then the other reader's if it means something different.
+  Future<List<String>> readings(List<Stroke> ink) async {
+    final s = strokes;
+    final byStrokes = s == null ? Future.value('') : s.read(ink).catchError((_) => '');
+    final byPicture = picture.read(ink).then<String?>((v) => v).catchError((Object _) => null);
+    final (a, b) = (await byPicture, await byStrokes);
+    if (a == null && b.isEmpty) return [await picture.read(ink)]; // shows the reader's own error
+    final best = chooseReading(a ?? '', b);
+    final other = best == b ? (a ?? '') : b;
+    final x = _calcExpr(best), y = _calcExpr(other);
+    return [best, if (y != null && y != x) other];
+  }
+}
+
+String? _calcExpr(String latex) {
+  if (latex.trim().isEmpty) return null;
+  try {
+    return latexToCalc(latex).expr;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// What [mathReader] reads in [ink], best first (more than one when the
+/// readers disagree, so you can pick).
+Future<List<String>> readMaths(List<Stroke> ink) async {
+  final r = mathReader;
+  return r is HybridMathReader ? r.readings(ink) : [await r.read(ink)];
+}
+
+/// Of the picture reader's [picture] LaTeX and the stroke reader's
+/// [strokes] LaTeX, the one to trust.
+String chooseReading(String picture, String strokes) {
+  CalcQuery? q(String l) {
+    if (l.trim().isEmpty) return null;
+    try {
+      return latexToCalc(l);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  final p = q(picture), s = q(strokes);
+  if (s == null) return picture.isNotEmpty ? picture : strokes;
+  if (p == null) return strokes;
+  // Integrals, limits, sums, derivatives and functions: the picture reader
+  // knows these layouts; the stroke reader would read "∫" as a letter.
+  if (p.kind != CalcKind.value && p.kind != CalcKind.simplify && p.kind != CalcKind.solve) return picture;
+  if (RegExp(r'\\(int|sum|lim|sin|cos|tan|log|ln|prod)').hasMatch(picture)) return picture;
+  return strokes;
+}
+
 /// The reader the app uses; tests swap in a fake.
-MathReader mathReader = DeviceMathReader();
+MathReader mathReader = HybridMathReader(
+    DeviceMathReader(), Platform.isAndroid || Platform.isIOS ? InkLayoutReader(MlKitInkRecognizer().candidates) : null);

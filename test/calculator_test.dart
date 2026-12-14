@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:study_app/canvas/notebook_controller.dart';
 import 'package:study_app/data/local_store.dart';
 import 'package:study_app/math/calculator.dart';
+import 'package:study_app/math/ink_layout.dart';
 import 'package:study_app/math/latex_to_calc.dart';
 import 'package:study_app/math/math_engine.dart';
 import 'package:study_app/math/math_reader.dart';
@@ -71,6 +72,23 @@ void main() {
     expect(e(r'\tan ^ { - 1 } ( 1 )'), 'atan((1))');
     expect(e(r'| - 3 | + \left( 2 + 1 \right) ^ { 2 }'), 'abs((-3))+((2+1))^(2)');
     expect(() => latexToCalc(r'\weird x'), throwsA(isA<LatexError>()));
+  });
+
+  test('basic sums written by hand read right', () {
+    String e(String l) => latexToCalc(l).expr;
+    expect(e(r'2 + 3 \times 4'), '2+3*4');
+    expect(e('2+3x4'), '2+3*4'); // x between numbers means times
+    expect(e('3 x 4 ='), '3*4');
+    expect(e(r'\frac { 3 } { 4 } + \frac { 1 } { 2 }'), '((3)/(4))+((1)/(2))');
+    expect(e('2 ^ { 1 0 }'), '(2)^(10)');
+    expect(e(r'\sqrt { 1 6 }'), 'sqrt(16)');
+    expect(e(r'1 2 \div 4'), '12/4');
+    expect(e('1 2 : 4'), '12/4');
+    expect(e(r'5 0 \% \times 8'), '50/100*8');
+    expect(e(r'2 , 5 \times 2'), '2.5*2');
+    expect(e(r'2 {,} 5'), '2.5');
+    expect(latexToCalc('2+3x4').kind, CalcKind.value);
+    expect(latexToCalc('2x+3').kind, CalcKind.simplify); // still algebra
   });
 
   test('answers are written the way you would write them', () {
@@ -150,5 +168,44 @@ void main() {
     expect(t.text, '= 9');
     expect(t.color, kCalcInk);
     expect(t.x, greaterThan(200)); // to the right of the maths
+  });
+
+  test('the two readers: digits from the strokes, integrals from the picture', () {
+    expect(chooseReading('2 + 3 x 9', r'2+3 \times 4'), r'2+3 \times 4');
+    expect(chooseReading(r'\int _ { 0 } ^ { 3 } x ^ { 2 } d x', 'S03x2dx'), r'\int _ { 0 } ^ { 3 } x ^ { 2 } d x');
+    expect(chooseReading(r'\frac { 3 } { 4 }', r'\weird'), r'\frac { 3 } { 4 }');
+    expect(chooseReading(r'\weird', r'\frac{3}{4}'), r'\frac{3}{4}');
+  });
+
+  testWidgets('when the readers disagree, the other reading is one tap away', (tester) async {
+    tester.view.physicalSize = const Size(2944, 1840);
+    tester.view.devicePixelRatio = 2.2;
+    addTearDown(tester.view.reset);
+    final engine = FakeEngine({
+      '2+3*4': const CalcResult(ok: true, exact: '14', decimal: '14', tex: '14'),
+      '2+3*9': const CalcResult(ok: true, exact: '29', decimal: '29', tex: '29'),
+    });
+    mathReader = HybridMathReader(FakeReader('2 + 3 x 9'), InkLayoutReader((_) async => ['2+3x4']));
+    mathEngine = engine;
+    final nb = Notebook(title: 'Calc');
+    final ink = Stroke(points: [InkPoint(100, 100, 0.5), InkPoint(200, 140, 0.5)], color: 0xFF000000, width: 2.5);
+    nb.pages.first.strokes.add(ink);
+    final store = LocalStore.at(Directory.systemTemp.createTempSync('calc'));
+    await tester.pumpWidget(MaterialApp(home: NotebookScreen(notebook: nb, store: store)));
+    await tester.pumpAndSettle();
+    final c = (tester.state(find.byType(NotebookScreen)) as dynamic).c as NotebookController;
+    c.selection = {ink.id};
+    c.changed();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('calculate')));
+    await tester.pumpAndSettle();
+    expect(find.text('= 14'), findsOneWidget);
+    expect(find.text('Or did you write'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('calc-other')));
+    await tester.pumpAndSettle();
+    expect(find.text('= 29'), findsOneWidget);
+    expect(engine.asked.last, '2+3*9');
+    // ...and the first reading is now the one offered.
+    expect(find.byKey(const ValueKey('calc-other')), findsOneWidget);
   });
 }
