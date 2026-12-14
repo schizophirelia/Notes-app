@@ -10,6 +10,7 @@ import '../sync/drive_sync.dart';
 import '../sync/google_auth.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
+import '../errors.dart';
 
 /// Makes the Drive client for version history; tests swap in a fake.
 DriveApi Function() historyApi = () => DriveApi(GoogleAuth.instance.token);
@@ -60,7 +61,7 @@ class _HistoryState extends State<_History> {
       final v = await api.revisions(_fileId!);
       if (mounted) setState(() => _versions = v);
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _error = plainError(e));
     }
   }
 
@@ -92,7 +93,7 @@ class _HistoryState extends State<_History> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'Couldn\'t restore it ($e).';
+          _error = couldnt('restore it', e);
         });
       }
     }

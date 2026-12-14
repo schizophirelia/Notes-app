@@ -413,10 +413,15 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   /// hand scrolling is usually further away.
   bool _nearPen(Offset p) => _penAt != null && (p - _penAt!).distance < 420;
 
-  /// Just after the pen was near, a touch is taken for the hand holding it:
-  /// any touch in the first half second, and one close to the pen for a
-  /// second and a half. A finger away from the pen still scrolls.
-  bool _palmWindowAt(Offset p) => _penSeen && (_sincePenMs < 500 || (_sincePenMs < 1500 && _nearPen(p)));
+  /// A touch is the hand holding the pen when it is palm-sized, or when it
+  /// is wider than a fingertip and lands beside a pen that is over the glass
+  /// right now (hovering or writing, so it keeps reporting). A fingertip is
+  /// never held back, so switching from writing to scrolling has no pause.
+  bool _handLike(PointerEvent e, Offset p) =>
+      isPalmContact(e) || (_penSeen && _sincePenMs < 120 && _nearPen(p) && e.radiusMajor >= 26);
+
+  /// Touches that were wider than a fingertip at some point.
+  final Set<int> _wideTouches = {};
 
   /// Touches judged to be a hand: ignored until they lift.
   final Set<int> _ignored = {};
@@ -465,7 +470,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
         _toolPointer == null &&
         v != null &&
         DateTime.now().difference(v.at).inMilliseconds < 1500 &&
-        _touches.values.any(_nearPen)) {
+        _touches.entries.any((t) => _wideTouches.contains(t.key) && _nearPen(t.value))) {
       _rejectTouchesAsPalm();
     }
     if (_penSeen) return;
@@ -538,7 +543,8 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     _notePen(e);
     final local = e.localPosition;
     final touch = e.kind == PointerDeviceKind.touch;
-    if (touch && (_palmWindowAt(local) || (_toolPointer != null && _penSeen) || isPalmContact(e))) {
+    if (touch && e.radiusMajor >= 26) _wideTouches.add(e.pointer);
+    if (touch && (_handLike(e, local) || (_toolPointer != null && _penSeen))) {
       _ignored.add(e.pointer); // palm
       return;
     }
@@ -659,7 +665,8 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   void _onMove(PointerMoveEvent e) {
     _notePen(e);
     if (_ignored.contains(e.pointer)) return;
-    if (isPalmContact(e) && _touches.containsKey(e.pointer)) {
+    if (e.kind == PointerDeviceKind.touch && e.radiusMajor >= 26) _wideTouches.add(e.pointer);
+    if (_touches.containsKey(e.pointer) && e.pointer != _toolPointer && _handLike(e, e.localPosition)) {
       _rejectTouchesAsPalm(); // it flattened out: a hand, not a finger
       return;
     }
@@ -753,6 +760,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   void _onUp(PointerEvent e) {
     _notePen(e);
+    _wideTouches.remove(e.pointer);
     if (_ignored.remove(e.pointer)) {
       _touchStart.remove(e.pointer);
       return;

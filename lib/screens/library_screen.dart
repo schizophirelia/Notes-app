@@ -27,6 +27,7 @@ import 'notebook_screen.dart';
 import 'stats_screen.dart';
 import 'tool_panels.dart' show kAnswerKeyColor;
 import 'sync_sheet.dart';
+import '../errors.dart';
 
 /// What the main area shows.
 sealed class _View {
@@ -583,7 +584,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       await store.delete(nb.id);
       if (!mounted) return null;
       if (!quiet) Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Couldn\'t import "$title" ($e).')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(couldnt('import "$title"', e))));
       return null;
     }
   }

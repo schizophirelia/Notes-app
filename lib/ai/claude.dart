@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../data/local_store.dart';
+import '../errors.dart';
 
 /// Claude for the notebook. Calls the Claude API directly from the tablet
 /// with the owner's own API key (no server in between), and keeps a monthly
@@ -26,8 +27,9 @@ double costOf(Map<String, dynamic> usage) {
       1e6;
 }
 
-class AiError implements Exception {
+class AiError implements PlainError {
   AiError(this.message);
+  @override
   final String message;
   @override
   String toString() => message;
@@ -164,15 +166,17 @@ class HttpTransport implements AiTransport {
         final msg = (json['error'] as Map?)?['message'] as String? ?? 'HTTP ${res.statusCode}';
         throw AiError(switch (res.statusCode) {
           401 => 'Claude didn\'t accept the API key. Check it in Claude settings.',
-          403 => 'This API key isn\'t allowed to do that ($msg).',
-          429 => 'Claude is rate limited right now. Try again in a minute.',
+          403 => 'This API key isn\'t allowed to do that. Check it in Claude settings.',
+          429 => 'Claude is getting too many requests. Try again in a minute.',
           529 || 503 => 'Claude is busy right now. Try again in a minute.',
-          _ => msg.contains('credit') ? 'Your Anthropic account is out of credit. Add some in the Console.' : msg,
+          _ when msg.contains('credit') => 'Your Anthropic account is out of credit. Add some in the Console.',
+          >= 500 => 'Claude is having trouble right now. Try again in a minute.',
+          _ => 'Claude couldn\'t answer that. Try again.',
         });
       }
       return json;
     } on SocketException {
-      throw AiError('No internet connection.');
+      throw AiError('No internet connection. Check the Wi-Fi and try again.');
     } finally {
       client.close();
     }

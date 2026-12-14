@@ -10,6 +10,7 @@ import '../sync/drive_sync.dart';
 import '../sync/google_auth.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
+import '../errors.dart';
 
 /// Runs a quiet sync when auto-sync is on: after a notebook closes and when
 /// the app goes to the background. Errors are kept for the settings dialog.
@@ -41,7 +42,7 @@ class AutoSync {
       await DriveSync(store, DriveApi(GoogleAuth.instance.token)).run();
       lastError = null;
     } catch (e) {
-      lastError = '$e';
+      lastError = plainError(e);
     }
   }
 }
@@ -84,7 +85,7 @@ class _SyncSettingsState extends State<_SyncSettings> {
     try {
       msg = await job();
     } catch (e) {
-      msg = '$e';
+      msg = plainError(e);
     }
     if (!mounted) return;
     setState(() {

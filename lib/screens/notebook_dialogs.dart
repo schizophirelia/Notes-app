@@ -15,6 +15,7 @@ import '../data/templates.dart';
 import '../export/pdf_export.dart';
 import '../models/models.dart';
 import '../widgets/app_icons.dart';
+import '../errors.dart';
 
 // ---- export -------------------------------------------------------------------
 
@@ -96,7 +97,7 @@ Future<void> showExportDialog(BuildContext context, NotebookController c) async 
   }
   if (!context.mounted) return;
   if (bytes == null) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Couldn\'t export ($error).')));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(couldnt('export', error ?? 'unknown'))));
     return;
   }
   final name = PdfExporter.fileName(c.notebook.title);
@@ -115,7 +116,7 @@ Future<void> saveBytes(BuildContext context, Uint8List bytes, String name, Strin
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Saved $name')));
     }
   } catch (e) {
-    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Couldn\'t save ($e).')));
+    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(couldnt('save', e))));
   }
 }
 

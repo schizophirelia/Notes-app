@@ -107,10 +107,16 @@ void main() {
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1600)));
     final top = tester.getTopLeft(page);
 
-    // The writing hand lands by the pen's spot and slides a little...
-    final hand = await tester.startGesture(mid + const Offset(60, 160), kind: PointerDeviceKind.touch, pointer: 30);
-    await hand.moveBy(const Offset(0, -20));
-    await hand.moveBy(const Offset(0, -20));
+    // The writing hand (wider than a fingertip) lands by the pen's spot and
+    // slides a little...
+    var at = mid + const Offset(60, 160);
+    await tester.sendEventToBinding(
+        PointerDownEvent(position: at, kind: PointerDeviceKind.touch, pointer: 30, radiusMajor: 30));
+    for (var i = 0; i < 2; i++) {
+      at += const Offset(0, -20);
+      await tester.sendEventToBinding(PointerMoveEvent(
+          position: at, delta: const Offset(0, -20), kind: PointerDeviceKind.touch, pointer: 30, radiusMajor: 30));
+    }
     await tester.pump();
     expect(tester.getTopLeft(page), isNot(top));
     // ...then the pen hovers just above the glass: that was a palm.
@@ -118,19 +124,32 @@ void main() {
     await tester.sendEventToBinding(pen.hover(mid + const Offset(10, 10)));
     await tester.pump();
     expect(tester.getTopLeft(page), top);
-    await hand.moveBy(const Offset(0, -60));
+    at += const Offset(0, -60);
+    await tester.sendEventToBinding(PointerMoveEvent(
+        position: at, delta: const Offset(0, -60), kind: PointerDeviceKind.touch, pointer: 30, radiusMajor: 30));
     await tester.pump();
     expect(tester.getTopLeft(page), top, reason: 'and it stays ignored');
-    await hand.up();
+    await tester.sendEventToBinding(PointerUpEvent(position: at, kind: PointerDeviceKind.touch, pointer: 30));
+
+    // A fingertip right beside the hovering pen scrolls at once: no pause
+    // between writing and scrolling.
+    await tester.sendEventToBinding(pen.hover(mid + const Offset(12, 12)));
+    final tip = await tester.startGesture(mid + const Offset(80, 120), kind: PointerDeviceKind.touch, pointer: 33);
+    await tip.moveBy(const Offset(0, -30));
+    await tip.moveBy(const Offset(0, -30));
+    await tester.pump();
+    expect(tester.getTopLeft(page).dy, lessThan(top.dy - 30));
+    await tip.up();
+    await tester.pumpAndSettle();
+    final top2 = tester.getTopLeft(page);
 
     // Right after writing, a finger far from the pen (the other hand) scrolls.
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 700)));
     final other = await tester.startGesture(mid + const Offset(-600, 0), kind: PointerDeviceKind.touch, pointer: 32);
     for (var i = 0; i < 4; i++) {
       await other.moveBy(const Offset(0, -30));
     }
     await tester.pump();
-    expect(tester.getTopLeft(page).dy, lessThan(top.dy - 60));
+    expect(tester.getTopLeft(page).dy, lessThan(top2.dy - 60));
     await other.up();
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 5));

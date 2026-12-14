@@ -15,6 +15,7 @@ import 'inbox_sheet.dart' show inboxApi, inboxConfigured;
 import '../widgets/app_icons.dart';
 import '../widgets/tool_glyph.dart';
 import '../widgets/color_picker.dart';
+import '../errors.dart';
 
 part 'answer_keys_panel.dart';
 

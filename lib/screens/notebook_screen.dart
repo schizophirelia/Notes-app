@@ -35,6 +35,7 @@ import 'study_screen.dart';
 import 'history_sheet.dart';
 import 'sync_sheet.dart' show AutoSync;
 import 'tool_panels.dart';
+import '../errors.dart';
 
 /// Makes the audio service; tests swap in a fake.
 AudioService Function() audioServiceFactory = DeviceAudioService.new;
@@ -104,7 +105,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
     } on AiError catch (e) {
       if (mounted) _toast(e.message);
     } catch (e) {
-      if (mounted) _toast('Something went wrong talking to Claude ($e).');
+      if (mounted) _toast(couldnt('get an answer from Claude', e));
     } finally {
       if (mounted) setState(() => _aiBusy = false);
     }
@@ -499,7 +500,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Couldn\'t add that ($e).')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(couldnt('add that', e))));
       }
     }
   }

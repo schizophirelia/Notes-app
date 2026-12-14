@@ -3,6 +3,8 @@
 /// question it is.
 library;
 
+import '../errors.dart';
+
 enum CalcKind { value, integral, definiteIntegral, derivative, limit, sum, solve, simplify }
 
 class CalcQuery {
@@ -19,8 +21,9 @@ class CalcQuery {
   String toString() => 'CalcQuery($kind, $expr)';
 }
 
-class LatexError implements Exception {
+class LatexError implements PlainError {
   LatexError(this.message);
+  @override
   final String message;
   @override
   String toString() => message;

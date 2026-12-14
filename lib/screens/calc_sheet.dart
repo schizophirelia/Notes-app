@@ -10,6 +10,7 @@ import '../math/math_reader.dart';
 import '../models/models.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
+import '../errors.dart';
 
 /// Colour of answers the calculator writes on the page.
 const kCalcInk = 0xFF2E7D32;
@@ -135,7 +136,7 @@ class _CalcDialogState extends State<CalcDialog> {
       }
       await _work(latex);
     } catch (e) {
-      if (mounted) setState(() => _error = 'Couldn\'t read that ($e).');
+      if (mounted) setState(() => _error = couldnt('read that', e));
     }
   }
 
@@ -152,7 +153,7 @@ class _CalcDialogState extends State<CalcDialog> {
         _edit.text = latex;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _error = plainError(e));
     }
   }
 

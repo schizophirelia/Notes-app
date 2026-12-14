@@ -68,7 +68,9 @@ class DeviceMathReader implements MathReader {
         final part = File('${out.path}.part');
         final req = await client.getUrl(Uri.parse('$_modelUrl/$name'));
         final res = await req.close();
-        if (res.statusCode != 200) throw HttpException('Download failed (${res.statusCode}).');
+        if (res.statusCode != 200) {
+          throw const HttpException('The download didn\'t work. Check the internet and try again.');
+        }
         final sink = part.openWrite();
         await for (final chunk in res) {
           sink.add(chunk);

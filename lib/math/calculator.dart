@@ -46,7 +46,10 @@ Future<Calculation> calculateLatex(String latex, {MathEngine? engine}) async {
   final r = await (engine ?? mathEngine).run(q.expr);
   if (!r.ok) {
     return Calculation(
-        latex: latex, query: q, result: r, error: 'The calculator couldn\'t work that out (${r.error}).');
+        latex: latex,
+        query: q,
+        result: r,
+        error: 'The calculator couldn\'t solve that. Tap Fix to check what it read.');
   }
   if (r.unsolved && r.decimal == null) {
     return Calculation(

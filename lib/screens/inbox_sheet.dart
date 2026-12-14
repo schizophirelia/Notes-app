@@ -10,6 +10,7 @@ import '../sync/google_auth.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
 import 'tool_panels.dart' show kAnswerKeyColor, kPrinciplesColor;
+import '../errors.dart';
 
 /// How the app reaches Drive for PDFs from Claude; tests swap in fakes.
 DriveApi Function() inboxApi =
@@ -79,7 +80,7 @@ class _InboxDialogState extends State<_InboxDialog> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = '$e';
+          _error = plainError(e);
           _stage = _Stage.error;
         });
       }
@@ -96,7 +97,7 @@ class _InboxDialogState extends State<_InboxDialog> {
       await DriveInbox.setConnected(widget.store, true);
       if (mounted) await _load();
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _error = plainError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -162,7 +163,7 @@ class _InboxDialogState extends State<_InboxDialog> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Couldn\'t attach it ($e).')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(couldnt('attach it', e))));
       }
     } finally {
       if (mounted) setState(() => _busy = false);

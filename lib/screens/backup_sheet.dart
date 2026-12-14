@@ -7,6 +7,7 @@ import '../data/backup.dart';
 import '../data/local_store.dart';
 import '../widgets/app_icons.dart';
 import 'notebook_dialogs.dart';
+import '../errors.dart';
 
 /// Back up the whole library to Google Drive (or anywhere), or restore it.
 Future<void> showBackupSheet(BuildContext context, LocalStore store) {
@@ -21,7 +22,7 @@ Future<void> showBackupSheet(BuildContext context, LocalStore store) {
     try {
       await job();
     } catch (e) {
-      if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('$e')));
+      if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(plainError(e))));
     } finally {
       if (ctx.mounted) Navigator.of(ctx).pop();
     }

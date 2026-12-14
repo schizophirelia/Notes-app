@@ -68,7 +68,7 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
     try {
       await job();
     } catch (e) {
-      _error = 'That didn\'t work ($e).';
+      _error = couldnt('do that', e);
     } finally {
       await DriveInbox(c.store, inboxApi()).clearCache().catchError((_) {});
       if (mounted) setState(() => _busy = null);
@@ -118,7 +118,7 @@ class _AnswerKeysPanelState extends State<AnswerKeysPanel> {
     try {
       files = await answerKeySources.drivePdfs(c.store);
     } catch (e) {
-      setState(() => _error = 'Couldn\'t reach Drive ($e).');
+      setState(() => _error = couldnt('reach Google Drive', e));
       return null;
     }
     // Files that look like answer keys come first.

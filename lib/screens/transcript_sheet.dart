@@ -13,6 +13,7 @@ import '../sync/drive_sync.dart' show SyncState;
 import '../theme.dart';
 import '../widgets/app_icons.dart';
 import 'sync_sheet.dart' show AutoSync;
+import '../errors.dart';
 
 /// What transcriptions are running, by recording id: a stage and, while the
 /// speech model downloads, how far along it is.
@@ -77,7 +78,7 @@ Future<void> startTranscription(BuildContext context, AudioController a, Recordi
       await TranscriptionJobs.run(a.c.store, a.c.notebook, r, a.pathOf(r), quality: choice.$1, language: choice.$2);
       messenger.showSnackBar(SnackBar(content: Text('"${r.name}" is transcribed')));
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('Couldn\'t transcribe "${r.name}" ($e).')));
+      messenger.showSnackBar(SnackBar(content: Text(couldnt('transcribe "${r.name}"', e))));
     }
   }());
 }

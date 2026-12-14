@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import '../errors.dart';
 
 /// Google Drive scope that only reaches files this app created.
 const kDriveScope = 'https://www.googleapis.com/auth/drive.file';
@@ -31,8 +32,9 @@ const _clientIdFile = '773363839376-pfp9grbh80nis6q6ifdkrons77u25iao.apps.google
 const kNotesWebUrl =
     String.fromEnvironment('NOTES_WEB_URL', defaultValue: 'https://schizophirelia.github.io/notes-web/');
 
-class DriveError implements Exception {
+class DriveError implements PlainError {
   DriveError(this.message, {this.status});
+  @override
   final String message;
   final int? status;
   bool get unauthorized => status == 401;
@@ -100,7 +102,7 @@ class DriveApi {
       if (res.statusCode >= 200 && res.statusCode < 300) return res;
       throw DriveError(_explain(res), status: res.statusCode);
     }
-    throw DriveError('Google sign-in expired. Sign in again.', status: 401);
+    throw DriveError('Your Google sign-in ran out. Sign in again.', status: 401);
   }
 
   static String _explain(http.Response r) {
@@ -109,12 +111,16 @@ class DriveApi {
       msg = ((jsonDecode(r.body) as Map)['error'] as Map?)?['message'] as String?;
     } catch (_) {}
     return switch (r.statusCode) {
-      401 => 'Google sign-in expired. Sign in again.',
+      401 => 'Your Google sign-in ran out. Sign in again.',
       403 when (msg ?? '').contains('has not been used') || (msg ?? '').contains('disabled') =>
-        'The Google Drive API is not turned on in the Google Cloud project.',
-      403 => 'Google Drive refused: ${msg ?? 'no permission'}',
+        'Google Drive isn\'t switched on for this app yet. Ask Claude to fix it.',
+      403 when (msg ?? '').toLowerCase().contains('quota') || (msg ?? '').toLowerCase().contains('storage') =>
+        'Your Google Drive is full. Free up space in Drive and try again.',
+      403 => 'Google Drive didn\'t allow that. Sign in again and allow access.',
       404 => 'That file is no longer in Drive.',
-      _ => 'Google Drive error ${r.statusCode}${msg == null ? '' : ': $msg'}',
+      429 => 'Google Drive is busy. Try again in a minute.',
+      >= 500 => 'Google Drive is having trouble. Try again in a minute.',
+      _ => 'Google Drive couldn\'t do that. Try again.',
     };
   }
 
