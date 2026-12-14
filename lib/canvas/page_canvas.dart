@@ -311,6 +311,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   void initState() {
     super.initState();
     PenHistory.instance.start();
+    c.inkRev.addListener(_inkChanged);
     c.onJumpToPage = _jumpTo;
     c.onFitWidth = () {
       final from = (_scale, _offset);
@@ -323,8 +324,14 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     };
   }
 
+  /// Ink changed: redraw the pages (not the whole screen).
+  void _inkChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    c.inkRev.removeListener(_inkChanged);
     if (c.onJumpToPage == _jumpTo) c.onJumpToPage = null;
     c.onFitWidth = null;
     _ticker.dispose();
@@ -501,8 +508,14 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   double _pressureOf(PointerEvent e, double raw) {
     final lo = e.pressureMin, hi = e.pressureMax;
     final range = hi - lo;
-    final p = range > 0 ? (raw - lo) / range : raw;
-    return p.clamp(0.0, 1.0);
+    final p = (range > 0 ? (raw - lo) / range : raw).clamp(0.0, 1.0);
+    // The pen panel's "Pressure feel": soft gives a full line with a light
+    // hand, firm needs a heavier press for a thick line.
+    return switch (c.pressureFeel) {
+      0 => math.pow(p, 0.6).toDouble(),
+      2 => math.pow(p, 1.6).toDouble(),
+      _ => p,
+    };
   }
 
   /// When the event happened, in the same milliseconds Android uses.
@@ -628,7 +641,9 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       }
     }
     if (e.kind == PointerDeviceKind.touch) _touches[e.pointer] = local;
-    setState(() {});
+    // Drawing shows on the overlay by itself: rebuilding the pages here would
+    // only delay the first bit of ink.
+    if (_mode != _Mode.draw) setState(() {});
   }
 
   /// When the ruler is out and the pen starts right along one of its long
@@ -687,6 +702,16 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
           }
           c.extendStroke(p, _pressure(e), minStep: _minStep, timeMs: _ms(e));
         case _Mode.erase:
+          // Erase along the whole swipe, not just where each event landed,
+          // so a quick swipe can't skip over a stroke.
+          final from = _eraserAt;
+          final step = math.max(2.0, c.eraserRadius / 2);
+          if (from != null && (p - from).distance > step) {
+            final n = ((p - from).distance / step).ceil();
+            for (var k = 1; k < n; k++) {
+              c.eraseAt(Offset.lerp(from, p, k / n)!);
+            }
+          }
           _eraserAt = p;
           c.eraseAt(p);
           setState(() {});
@@ -1202,7 +1227,7 @@ class _PageView extends StatelessWidget {
                 painter: InkPainter(
                   strokes: page.strokes,
                   selection: active ? c.selection : const {},
-                  version: c.rev,
+                  version: inkFingerprint(page.strokes),
                   replayId: c.replayId,
                   replayMs: c.replayMs,
                 )..paper = page.paperColor,
@@ -1232,12 +1257,13 @@ class _PageView extends StatelessWidget {
                 child: CustomPaint(
                   painter: OverlayPainter(
                     repaint: c.liveTick,
-                    live: c.liveStroke,
+                    // Read when painting, so a tick alone shows them.
+                    liveOf: () => c.liveStroke,
                     predicted: c.predicted,
                     lasso: c.lassoPath,
                     selectionBox: c.lassoPath.isEmpty ? c.selectionBounds : null,
                     eraserAt: eraserAt,
-                    liveTape: c.liveTape,
+                    liveTapeOf: () => c.liveTape,
                     laser: c.laser,
                     zoomBox: showZoomBox ? c.zoomBox : null,
                     highlight: c.highlight,

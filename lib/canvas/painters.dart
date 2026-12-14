@@ -484,6 +484,17 @@ Path _smoothPath(List<InkPoint> pts) {
   return path;
 }
 
+/// Changes whenever a page's finished ink changes (a stroke added, removed,
+/// moved, recoloured or resized), and only then, so the ink layer isn't
+/// redrawn for unrelated changes like picking a tool.
+int inkFingerprint(List<Stroke> strokes) {
+  var h = Object.hash(identityHashCode(strokes), strokes.length);
+  for (final s in strokes) {
+    h = Object.hash(h, identityHashCode(s), identityHashCode(s.points), s.points.length, s.color, s.width, s.tool);
+  }
+  return h;
+}
+
 class InkPainter extends CustomPainter {
   InkPainter({required this.strokes, required this.selection, required this.version, this.replayId, this.replayMs = 0});
   final List<Stroke> strokes;
@@ -560,6 +571,8 @@ class OverlayPainter extends CustomPainter {
   OverlayPainter({
     super.repaint,
     this.live,
+    this.liveOf,
+    this.liveTapeOf,
     this.predicted = const [],
     this.lasso = const [],
     this.selectionBox,
@@ -570,6 +583,11 @@ class OverlayPainter extends CustomPainter {
     this.highlight,
   });
   final Stroke? live;
+
+  /// When given, the live stroke and tape are read at paint time instead of
+  /// [live] and [liveTape], so a repaint tick is enough to show them.
+  final Stroke? Function()? liveOf;
+  final Rect? Function()? liveTapeOf;
 
   /// A guessed bit of line just ahead of the pen tip (not part of [live]).
   final List<InkPoint> predicted;
@@ -596,11 +614,12 @@ class OverlayPainter extends CustomPainter {
             ..style = PaintingStyle.stroke
             ..strokeWidth = 2.5);
     }
-    if (liveTape != null) {
+    final tape = liveTapeOf != null ? liveTapeOf!() : liveTape;
+    if (tape != null) {
       canvas.drawRRect(
-          RRect.fromRectAndRadius(liveTape!, const Radius.circular(6)), Paint()..color = const Color(0xAAFFC94D));
+          RRect.fromRectAndRadius(tape, const Radius.circular(6)), Paint()..color = const Color(0xAAFFC94D));
     }
-    final l = live;
+    final l = liveOf != null ? liveOf!() : live;
     if (l != null) {
       paintStroke(canvas, l);
       if (predicted.isNotEmpty && l.points.isNotEmpty) {

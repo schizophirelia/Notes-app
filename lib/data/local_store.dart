@@ -108,7 +108,15 @@ class LocalStore {
   Future<void> save(Notebook nb, {bool touch = true}) async {
     if (touch) nb.updatedAt = DateTime.now();
     await notebookDir(nb.id).create(recursive: true);
-    await _atomicWrite(File('${notebookDir(nb.id).path}/notebook.json'), jsonEncode(nb.toJson()));
+    // Written in pieces straight to the file: no 10 MB string in memory.
+    final f = File('${notebookDir(nb.id).path}/notebook.json');
+    final tmp = File('${f.path}.${newId()}.tmp');
+    final sink = tmp.openWrite();
+    final out = _Chunked(sink);
+    nb.writeJson(out);
+    out.flush();
+    await sink.close();
+    await tmp.rename(f.path);
     await _writeMeta(nb.meta);
   }
 
@@ -190,5 +198,44 @@ class LocalStore {
     final tmp = File('${f.path}.${newId()}.tmp');
     await tmp.writeAsString(text);
     await tmp.rename(f.path);
+  }
+}
+
+/// Gathers small pieces of text into big chunks before handing them to a
+/// file: one write per 256 KB instead of one per stroke.
+class _Chunked implements StringSink {
+  _Chunked(this.sink);
+  final IOSink sink;
+  final _buf = StringBuffer();
+
+  void flush() {
+    if (_buf.isEmpty) return;
+    sink.write(_buf.toString());
+    _buf.clear();
+  }
+
+  void _check() {
+    if (_buf.length > 1 << 18) flush();
+  }
+
+  @override
+  void write(Object? object) {
+    _buf.write(object);
+    _check();
+  }
+
+  @override
+  void writeAll(Iterable<dynamic> objects, [String separator = '']) {
+    _buf.writeAll(objects, separator);
+    _check();
+  }
+
+  @override
+  void writeCharCode(int charCode) => _buf.writeCharCode(charCode);
+
+  @override
+  void writeln([Object? object = '']) {
+    _buf.writeln(object);
+    _check();
   }
 }

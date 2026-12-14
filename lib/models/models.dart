@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ui';
 
 import 'package:uuid/uuid.dart';
@@ -50,8 +51,15 @@ class Stroke {
     this.audioMs,
   }) : id = id ?? newId();
 
+  /// Remembered, since hit tests ask for it constantly; worked out again
+  /// whenever the points or width change.
+  Rect? _bounds;
+  int _boundsKey = 0;
+
   Rect get bounds {
     if (points.isEmpty) return Rect.zero;
+    final k = Object.hash(identityHashCode(points), points.length, points.last.x, points.last.y, width);
+    if (_bounds != null && _boundsKey == k) return _bounds!;
     double l = points.first.x, t = points.first.y, r = l, b = t;
     for (final p in points) {
       if (p.x < l) l = p.x;
@@ -59,22 +67,47 @@ class Stroke {
       if (p.y < t) t = p.y;
       if (p.y > b) b = p.y;
     }
-    return Rect.fromLTRB(l, t, r, b).inflate(width / 2);
+    _boundsKey = k;
+    return _bounds = Rect.fromLTRB(l, t, r, b).inflate(width / 2);
   }
 
   void translate(double dx, double dy) {
     points = [for (final p in points) InkPoint(p.x + dx, p.y + dy, p.pressure)];
   }
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'points': [for (final p in points) p.toJson()],
-        'color': color,
-        'width': width,
-        'tool': tool.name,
-        if (audioId != null) 'audioId': audioId,
-        if (audioMs != null) 'audioMs': audioMs,
-      };
+  /// What the saved form depends on. The points list is replaced (never
+  /// edited) once a stroke is finished, so its identity stands for its
+  /// contents; the ends are included for safety.
+  int get _contentKey => Object.hash(identityHashCode(points), points.length, points.isEmpty ? 0 : points.first.x,
+      points.isEmpty ? 0 : points.last.y, color, width, tool, audioId, audioMs);
+
+  int _jsonKey = 0;
+  Map<String, dynamic>? _json;
+  String? _jsonText;
+
+  /// The saved form. Cached, because a page can hold thousands of strokes and
+  /// is copied for every undo step and save: treat the map as read-only.
+  Map<String, dynamic> toJson() {
+    final k = _contentKey;
+    if (_json != null && _jsonKey == k) return _json!;
+    _jsonText = null;
+    _jsonKey = k;
+    return _json = {
+      'id': id,
+      'points': [for (final p in points) p.toJson()],
+      'color': color,
+      'width': width,
+      'tool': tool.name,
+      if (audioId != null) 'audioId': audioId,
+      if (audioMs != null) 'audioMs': audioMs,
+    };
+  }
+
+  /// [toJson] as JSON text, cached the same way, for fast saving.
+  String toJsonText() {
+    final j = toJson();
+    return _jsonText ??= jsonEncode(j);
+  }
 
   factory Stroke.fromJson(Map<String, dynamic> j) => Stroke(
         id: j['id'] as String,
@@ -522,14 +555,37 @@ class NotePage {
         for (final l in inkLines) l.text,
       ].join('\n');
 
-  Map<String, dynamic> toJson() => {
+  /// [toJson] as JSON text, built from each stroke's cached text: saving a
+  /// page full of ink only encodes the strokes that changed.
+  String toJsonText() {
+    final b = StringBuffer();
+    writeJson(b);
+    return b.toString();
+  }
+
+  /// Writes [toJsonText] piece by piece, so a big page is never copied whole.
+  void writeJson(StringSink out) {
+    final tag = '"@@strokes-${identityHashCode(this)}-${newId()}@@"';
+    final text = jsonEncode(toJson(withStrokes: false)..['strokes'] = tag.substring(1, tag.length - 1));
+    final at = text.indexOf(tag);
+    out.write(text.substring(0, at));
+    out.write('[');
+    for (var i = 0; i < strokes.length; i++) {
+      if (i > 0) out.write(',');
+      out.write(strokes[i].toJsonText());
+    }
+    out.write(']');
+    out.write(text.substring(at + tag.length));
+  }
+
+  Map<String, dynamic> toJson({bool withStrokes = true}) => {
         'id': id,
         'width': width,
         'height': height,
         'paper': paper.name,
         'paperColor': paperColor,
         'images': [for (final i in images) i.toJson()],
-        'strokes': [for (final s in strokes) s.toJson()],
+        if (withStrokes) 'strokes': [for (final s in strokes) s.toJson()],
         'texts': [for (final t in texts) t.toJson()],
         'tapes': [for (final t in tapes) t.toJson()],
         'links': [for (final l in links) l.toJson()],
@@ -566,9 +622,10 @@ class NotePage {
     final j = toJson();
     j['id'] = newId();
     for (final k in ['images', 'strokes', 'texts', 'tapes', 'links', 'stickers']) {
-      for (final item in j[k] as List) {
-        (item as Map<String, dynamic>)['id'] = newId();
-      }
+      // Copies: saved forms can be shared (strokes cache theirs).
+      j[k] = [
+        for (final item in j[k] as List) <String, dynamic>{...item as Map<String, dynamic>, 'id': newId()}
+      ];
     }
     return NotePage.fromJson(j);
   }
@@ -653,14 +710,36 @@ class Notebook {
         answerKeys: answerKeys.length,
       );
 
-  Map<String, dynamic> toJson() => {
+  /// [toJson] as JSON text, quickly (see [NotePage.toJsonText]).
+  String toJsonText() {
+    final b = StringBuffer();
+    writeJson(b);
+    return b.toString();
+  }
+
+  /// Writes [toJsonText] piece by piece (see [NotePage.writeJson]).
+  void writeJson(StringSink out) {
+    final tag = '"@@pages-${identityHashCode(this)}-${newId()}@@"';
+    final text = jsonEncode(toJson(withPages: false)..['pages'] = tag.substring(1, tag.length - 1));
+    final at = text.indexOf(tag);
+    out.write(text.substring(0, at));
+    out.write('[');
+    for (var i = 0; i < pages.length; i++) {
+      if (i > 0) out.write(',');
+      pages[i].writeJson(out);
+    }
+    out.write(']');
+    out.write(text.substring(at + tag.length));
+  }
+
+  Map<String, dynamic> toJson({bool withPages = true}) => {
         'id': id,
         'title': title,
         'folderId': folderId,
         'favorite': favorite,
         'design': design.toJson(),
         'updatedAt': updatedAt.toUtc().toIso8601String(),
-        'pages': [for (final p in pages) p.toJson()],
+        if (withPages) 'pages': [for (final p in pages) p.toJson()],
         'recordings': [for (final r in recordings) r.toJson()],
         'cards': {for (final e in cards.entries) e.key: e.value.toJson()},
         ..._extrasJson(tags, deletedAt, lockHash, examDate),

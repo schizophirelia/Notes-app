@@ -108,8 +108,25 @@ class NotebookController extends ChangeNotifier {
 
   @override
   void notifyListeners() {
+    _uiTimer?.cancel();
+    _uiTimer = null;
     rev++;
     super.notifyListeners();
+  }
+
+  /// Bumped when ink on the page changes (a stroke written, erased, moved).
+  /// The canvas listens and redraws just the page; the rest of the screen
+  /// (toolbar, undo button) catches up a moment later, once the pen or
+  /// eraser pauses, so writing and erasing never wait for it.
+  final ValueNotifier<int> inkRev = ValueNotifier(0);
+  Timer? _uiTimer;
+
+  void inkChanged({bool save = true}) {
+    rev++;
+    inkRev.value++;
+    _uiTimer?.cancel();
+    _uiTimer = Timer(const Duration(milliseconds: 400), notifyListeners);
+    if (save) _scheduleSave();
   }
 
   final Notebook notebook;
@@ -319,9 +336,13 @@ class NotebookController extends ChangeNotifier {
   /// Notify listeners and save a moment later (debounced autosave).
   void changed({bool save = true}) {
     notifyListeners();
-    if (!save) return;
+    if (save) _scheduleSave();
+  }
+
+  /// Saving waits until you pause, so it never lands mid-stroke.
+  void _scheduleSave() {
     _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 600), flush);
+    _saveTimer = Timer(const Duration(milliseconds: 1200), flush);
   }
 
   Future<void> flush() async {
@@ -332,9 +353,11 @@ class NotebookController extends ChangeNotifier {
   @override
   void dispose() {
     _saveTimer?.cancel();
+    _uiTimer?.cancel();
     _holdTimer?.cancel();
     _laserTimer?.cancel();
     liveTick.dispose();
+    inkRev.dispose();
     openNotebooks.remove(notebook.id);
     if (live[notebook.id] == this) live.remove(notebook.id);
     store.save(notebook);
@@ -351,6 +374,7 @@ class NotebookController extends ChangeNotifier {
     shapeSnap = p['shapeSnap'] as bool? ?? true;
     hoverDot = p['hoverDot'] as bool? ?? false;
     smoothing = (p['smoothing'] as int? ?? 1).clamp(0, 2);
+    pressureFeel = (p['pressureFeel'] as int? ?? 1).clamp(0, 2);
     pressureOn = p['pressure'] as bool? ?? true;
     // 'penOnly' replaced 'stylusOnly' when pen-only became the default.
     stylusOnly = p['penOnly'] as bool? ?? true;
@@ -382,6 +406,7 @@ class NotebookController extends ChangeNotifier {
     p['shapeSnap'] = shapeSnap;
     p['hoverDot'] = hoverDot;
     p['smoothing'] = smoothing;
+    p['pressureFeel'] = pressureFeel;
     p['pressure'] = pressureOn;
     p['penStyle'] = penStyle.name;
     p['penOnly'] = stylusOnly;
@@ -610,6 +635,15 @@ class NotebookController extends ChangeNotifier {
     _savePenPrefs();
   }
 
+  /// How pressure turns into line width: 0 soft, 1 normal, 2 firm.
+  int pressureFeel = 1;
+
+  void setPressureFeel(int v) {
+    pressureFeel = v.clamp(0, 2);
+    notifyListeners();
+    _savePenPrefs();
+  }
+
   void setSmoothing(int level) {
     smoothing = level.clamp(0, 2);
     notifyListeners();
@@ -675,7 +709,7 @@ class NotebookController extends ChangeNotifier {
       audioMs: recordingStartedAt == null ? null : DateTime.now().difference(recordingStartedAt!).inMilliseconds,
     );
     _armHold();
-    notifyListeners();
+    _tick(); // only the overlay draws the stroke in progress
   }
 
   static Offset _project(Offset p, (Offset, Offset) line) {
@@ -790,7 +824,7 @@ class NotebookController extends ChangeNotifier {
     _holdTimer?.cancel();
     liveStroke = null;
     predicted.clear();
-    notifyListeners();
+    _tick();
   }
 
   void endStroke() {
@@ -820,7 +854,8 @@ class NotebookController extends ChangeNotifier {
     checkpoint();
     page.strokes.add(s);
     _growWhiteboard(s.bounds);
-    changed();
+    _tick();
+    inkChanged();
   }
 
   static bool _isTap(Stroke s) {
@@ -869,7 +904,7 @@ class NotebookController extends ChangeNotifier {
     }
     page.strokes.removeWhere(hit.contains);
     page.stickers.removeWhere(stickers.contains);
-    changed();
+    inkChanged();
   }
 
   void endErase() => _erasing = false;
@@ -1050,7 +1085,7 @@ class NotebookController extends ChangeNotifier {
         i.y += delta.dy;
       }
     }
-    changed(save: false);
+    inkChanged(save: false);
   }
 
   // Resize: scale the selection about its top-left corner. The originals are
@@ -1107,7 +1142,7 @@ class NotebookController extends ChangeNotifier {
         else
           i
     ];
-    changed(save: false);
+    inkChanged(save: false);
   }
 
   void endResize() {
@@ -1481,7 +1516,12 @@ class NotebookController extends ChangeNotifier {
     final t = page.texts.where((t) => t.id == id).firstOrNull;
     if (t == null) return;
     t.text = text;
-    changed();
+    // The text box shows what you type itself: nothing else needs redrawing
+    // on every key, so the rest of the screen updates when you pause.
+    rev++;
+    _uiTimer?.cancel();
+    _uiTimer = Timer(const Duration(milliseconds: 400), notifyListeners);
+    _scheduleSave();
   }
 
   /// Closes the editor. Empty boxes are removed; a changed box gets one undo step.
@@ -1590,7 +1630,7 @@ class NotebookController extends ChangeNotifier {
 
   void dragTape(Offset a, Offset b) {
     liveTape = Rect.fromPoints(a, b);
-    notifyListeners();
+    _tick();
   }
 
   /// Finishes a tape drag. Very thin drags become a tape the height of a line.

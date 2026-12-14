@@ -463,6 +463,23 @@ class PenPanel extends StatelessWidget {
           const SizedBox(height: 4),
           _SwitchRow('Pressure', c.pressureOn, () => c.setPressureOn(!c.pressureOn),
               hint: 'Press harder for a thicker line'),
+          if (c.pressureOn)
+            Row(children: [
+              Expanded(
+                  child: Text('Pressure feel', style: TextStyle(fontWeight: FontWeight.w600, color: context.pal.body))),
+              SegmentedButton<int>(
+                key: const ValueKey('pressure-feel'),
+                showSelectedIcon: false,
+                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                segments: const [
+                  ButtonSegment(value: 0, label: Text('Soft')),
+                  ButtonSegment(value: 1, label: Text('Normal')),
+                  ButtonSegment(value: 2, label: Text('Firm')),
+                ],
+                selected: {c.pressureFeel},
+                onSelectionChanged: (s) => c.setPressureFeel(s.first),
+              ),
+            ]),
           _SwitchRow('Snap shapes', c.shapeSnap, c.toggleShapeSnap, hint: 'Hold the pen still at the end of a shape'),
           _SwitchRow('Ruler', c.rulerOn, c.toggleRuler),
           const _Label('Pen and touch'),
