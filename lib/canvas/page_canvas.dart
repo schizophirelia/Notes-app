@@ -590,7 +590,11 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     }
 
     final (index, p) = _hit(local);
-    if (index != c.pageIndex) c.activatePage(index);
+    // Writing on a different page than last time (after scrolling): the
+    // page that shows the stroke in progress changes, so the pages must be
+    // rebuilt now, or the ink only appears when the pen lifts.
+    final pageChanged = index != c.pageIndex;
+    if (pageChanged) c.activatePage(index);
     // Writing on the page never leaves a text field listening: the keyboard
     // only comes up for the text tool.
     if (c.tool != Tool.text) dropTextFocus();
@@ -643,7 +647,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     if (e.kind == PointerDeviceKind.touch) _touches[e.pointer] = local;
     // Drawing shows on the overlay by itself: rebuilding the pages here would
     // only delay the first bit of ink.
-    if (_mode != _Mode.draw) setState(() {});
+    if (_mode != _Mode.draw || pageChanged) setState(() {});
   }
 
   /// When the ruler is out and the pen starts right along one of its long

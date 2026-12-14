@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:google_mlkit_digital_ink_recognition/google_mlkit_digital_ink_recognition.dart' as mlkit;
@@ -8,6 +9,10 @@ import '../models/models.dart';
 /// device (free; it downloads a small language model the first time).
 abstract class InkRecognizer {
   Future<String> recognize(List<Stroke> line);
+
+  /// Several guesses for [line], best first (for the maths reader, which
+  /// prefers a guess made of digits and signs).
+  Future<List<String>> candidates(List<Stroke> line) async => [await recognize(line)];
   Future<void> dispose() async {}
 }
 
@@ -25,18 +30,30 @@ class MlKitInkRecognizer implements InkRecognizer {
 
   @override
   Future<String> recognize(List<Stroke> line) async {
+    final all = await candidates(line);
+    return all.isEmpty ? '' : all.first;
+  }
+
+  @override
+  Future<List<String>> candidates(List<Stroke> line) async {
     final rec = await _ready();
     final ink = mlkit.Ink();
     var t = 0;
+    var box = line.first.bounds;
     for (final s in line) {
+      box = box.expandToInclude(s.bounds);
       final stroke = mlkit.Stroke();
       for (final p in s.points) {
         stroke.points.add(mlkit.StrokePoint(x: p.x, y: p.y, t: t += 10));
       }
+      t += 150; // the pen lifts between strokes
       ink.strokes.add(stroke);
     }
-    final candidates = await rec.recognize(ink);
-    return candidates.isEmpty ? '' : candidates.first.text;
+    // The writing area tells it how big the letters are (a "-" vs a "_").
+    final context = mlkit.DigitalInkRecognitionContext(
+        writingArea: mlkit.WritingArea(width: box.width + 40, height: math.max(box.height * 1.6, 40)));
+    final found = await rec.recognize(ink, context: context);
+    return [for (final c in found) c.text];
   }
 
   @override
