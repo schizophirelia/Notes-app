@@ -20,7 +20,9 @@ Future<void> wait(WidgetTester t, int ms) async {
 }
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // The pen events here come from Android, like a real pen's: let them reach the app.
+  binding.shouldPropagateDevicePointerEvents = true;
 
   testWidgets('fast ink draws the pen stroke and hands it to the page', (t) async {
     AutoSync.active = false;
