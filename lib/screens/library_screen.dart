@@ -70,7 +70,6 @@ Color tagColor(String tag) {
   return Color(colors[h % colors.length]);
 }
 
-/// "Exam in 12 days", "Exam tomorrow"…, or null when there is no upcoming exam.
 /// Where a PDF from Claude goes. [path] is its Drive subfolder path under
 /// "Notes Inbox" (["Anatomy", "Practicals"]): those folders are found or made.
 /// With no path, a top-level folder whose name appears in the title wins
@@ -118,6 +117,7 @@ int _subjectColor(String name) {
   return colors[name.toLowerCase().codeUnits.fold(0, (a, b) => a + b) % colors.length];
 }
 
+/// "Exam in 12 days", "Exam tomorrow"…, or null when there is no upcoming exam.
 String? examCountdown(DateTime? exam, {DateTime? now}) {
   if (exam == null) return null;
   final t = now ?? DateTime.now();
@@ -172,6 +172,10 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
 
   bool _indexing = false;
 
+  /// Notebooks known to be fully read, and as of when, so they aren't
+  /// loaded again just to check.
+  final _indexed = <String, DateTime>{};
+
   /// Reads the handwriting in every notebook that changed since it was last
   /// read (or was never read, like notes written before search existed), so
   /// searching finds handwritten words everywhere. Runs quietly in the
@@ -188,13 +192,24 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     try {
       for (final m in await store.listNotebooks()) {
         if (!mounted) break;
-        if (m.deletedAt != null || m.locked) continue;
+        // An open notebook reads its own handwriting as you go.
+        if (m.deletedAt != null || m.locked || NotebookController.openNotebooks.contains(m.id)) continue;
+        if (_indexed[m.id] == m.updatedAt) continue;
         final nb = await store.loadNotebook(m.id);
-        if (nb == null || nb.pages.every((p) => p.strokes.isEmpty || p.inkKey == p.currentInkKey)) continue;
-        if (await indexHandwriting(nb, rec)) {
+        if (nb == null) continue;
+        if (nb.pages.any((p) => p.strokes.isNotEmpty && p.inkKey != p.currentInkKey) &&
+            await indexHandwriting(nb, rec)) {
+          // Reading takes a while. If the notebook was opened or changed
+          // meanwhile, this copy is out of date and must not be saved.
+          final now = await store.loadNotebook(m.id);
+          if (now == null || now.updatedAt != nb.updatedAt || NotebookController.openNotebooks.contains(m.id)) {
+            continue;
+          }
+          if (m.updatedAt.isAfter(nb.updatedAt)) nb.updatedAt = m.updatedAt;
           await store.save(nb, touch: false);
           any = true;
         }
+        _indexed[m.id] = m.updatedAt;
       }
     } catch (_) {
       // No reader model yet (offline): try again next time.
@@ -245,7 +260,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                 setState(() => _view = _InFolder(folder));
                 return;
               }
-              final nb = await store.loadNotebook(last!);
+              final nb = await _load(last!);
               if (nb != null && mounted) await _openNotebook(nb);
             }),
       ));
@@ -271,7 +286,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   /// folder, or opens the notebook it was already imported into.
   Future<String?> _inboxImport(DriveInbox inbox, InboxPdf pdf, {bool open = true, bool quiet = false}) async {
     if (!pdf.isNew) {
-      final nb = await store.loadNotebook(pdf.notebookId!);
+      final nb = await _load(pdf.notebookId!);
       if (nb != null && open && mounted) await _openNotebook(nb);
       return pdf.notebookId;
     }
@@ -286,7 +301,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
         fetchPrinciples: pdf.principles == null ? null : () => inbox.downloadFile(pdf.principles!));
     if (id != null) await inbox.markImported(pdf, id);
     await inbox.clearCache();
-    final nb = id != null && open ? await store.loadNotebook(id) : null;
+    final nb = id != null && open ? await _load(id) : null;
     if (nb != null && mounted) {
       await _openNotebook(nb);
     } else {
@@ -337,8 +352,9 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     if (meta == null) {
       nb = Notebook(title: 'Quick notes', design: NotebookDesign(coverColor: 0xFFFFB300, paper: PaperStyle.lined));
     } else {
-      nb = (await store.loadNotebook(meta.id))!;
-      nb.pages.add(nb.design.newPage());
+      final found = await _load(meta.id);
+      if (found == null) return;
+      nb = found..pages.add(found.design.newPage());
     }
     await store.save(nb);
     if (!mounted) return;
@@ -455,40 +471,49 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       parentId: _currentFolderId,
       color: kFolderColors[_folders.length % kFolderColors.length],
     );
-    _folders.add(f);
-    await store.saveFolders(_folders);
-    setState(() {});
+    // On the folders as they are now: PDFs from Claude can add some too.
+    await store.saveFolders([...await store.loadFolders(), f]);
+    await _reload();
   }
 
-  Future<void> _folderAction(Folder f, String action) async {
+  Future<void> _folderAction(Folder shown, String action) async {
+    void Function(Folder f)? change;
     switch (action) {
       case 'rename':
-        final name = (await _askText('Rename folder', initial: f.name))?.trim();
+        final name = (await _askText('Rename folder', initial: shown.name))?.trim();
         if (name == null || name.isEmpty) return;
-        f.name = name;
+        change = (f) => f.name = name;
       case 'color':
-        final i = kFolderColors.indexOf(f.color);
-        f.color = kFolderColors[(i + 1) % kFolderColors.length];
+        final i = kFolderColors.indexOf(shown.color);
+        change = (f) => f.color = kFolderColors[(i + 1) % kFolderColors.length];
       case 'move':
-        final to = await _pickFolder(excluding: f.id);
+        final to = await _pickFolder(excluding: shown.id);
         if (to == null) return;
-        f.parentId = to.isEmpty ? null : to;
+        change = (f) => f.parentId = to.isEmpty ? null : to;
       case 'delete':
-        if (!await _confirm('Delete "${f.name}"?',
+        if (!await _confirm('Delete "${shown.name}"?',
             'The folder is removed. Notebooks and folders inside it move up one level; nothing is deleted.')) {
           return;
         }
-        for (final child in _folders.where((x) => x.parentId == f.id)) {
-          child.parentId = f.parentId;
-        }
-        for (final nb in _notebooks!.where((n) => n.folderId == f.id)) {
-          nb.folderId = f.parentId;
+        for (final nb in (await store.listNotebooks()).where((n) => n.folderId == shown.id)) {
+          nb.folderId = shown.parentId;
           await store.saveMeta(nb);
         }
-        _folders.remove(f);
-        if (_currentFolderId == f.id) _view = f.parentId == null ? const _All() : _InFolder(f.parentId!);
+        if (_currentFolderId == shown.id) {
+          _view = shown.parentId == null ? const _All() : _InFolder(shown.parentId!);
+        }
     }
-    await store.saveFolders(_folders);
+    final folders = await store.loadFolders();
+    if (action == 'delete') {
+      folders.removeWhere((f) => f.id == shown.id);
+      for (final child in folders.where((f) => f.parentId == shown.id)) {
+        child.parentId = shown.parentId;
+      }
+    }
+    for (final f in folders.where((f) => f.id == shown.id)) {
+      change?.call(f);
+    }
+    await store.saveFolders(folders);
     await _reload();
   }
 
@@ -589,15 +614,30 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     }
   }
 
+  /// Loads a notebook to open it. One that is still open somewhere is shared,
+  /// and one that can't be read says so instead of doing nothing.
+  Future<Notebook?> _load(String id) async {
+    if (NotebookController.live[id] case final open?) return open.notebook;
+    try {
+      return await store.loadNotebook(id);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(couldnt('open that notebook', e))));
+      }
+      return null;
+    }
+  }
+
   Future<void> _openMeta(NotebookMeta m) async {
     if (m.deletedAt != null) return _notebookAction(m, 'restore');
     if (!await unlockNotebook(context, m)) return;
-    final nb = await store.loadNotebook(m.id);
+    final nb = await _load(m.id);
     if (nb == null || !mounted) return;
     await _openNotebook(nb);
   }
 
   Future<void> _openNotebook(Notebook nb, {String? pageId}) async {
+    if (!mounted) return;
     await Navigator.of(context).push(NotebookRoute(
       builder: (_) => NotebookScreen(notebook: nb, store: store, initialPageId: pageId),
     ));
@@ -608,7 +648,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
 
   Future<void> _openHit(NotebookMeta m, int page) async {
     if (!await unlockNotebook(context, m)) return;
-    final nb = await store.loadNotebook(m.id);
+    final nb = await _load(m.id);
     if (nb == null || !mounted) return;
     await _openNotebook(nb, pageId: nb.pages[page.clamp(0, nb.pages.length - 1)].id);
   }
@@ -814,9 +854,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
 
   Future<void> _setThemeMode(ThemeMode m) async {
     themeMode.value = m;
-    final prefs = await store.loadPrefs();
-    prefs['themeMode'] = m.name;
-    await store.savePrefs(prefs);
+    await store.updatePrefs((p) => p['themeMode'] = m.name);
   }
 
   String get _greeting {
@@ -1879,7 +1917,10 @@ Future<List<String>> syncAnswerKeys(LocalStore store, DriveInbox inbox, List<Inb
       final have = AnswerKeys.fromDriveFile(nb, keyFile.id);
       if (have != null && !AnswerKeys.isOutdated(have, keyFile.modified)) continue;
       try {
-        await AnswerKeys(store).attachPdf(nb, await inbox.downloadFile(keyFile),
+        final file = await inbox.downloadFile(keyFile);
+        // Opened while that downloaded: leave it for the next check.
+        if (NotebookController.openNotebooks.contains(id)) break;
+        await AnswerKeys(store).attachPdf(nb, file,
             name: DriveInbox.baseTitle(keyFile.name),
             kind: kind,
             driveId: keyFile.id,

@@ -13,6 +13,7 @@ dependencies:
   flutter:
     sdk: flutter
   google_mlkit_digital_ink_recognition: ^1.0.3
+  image: ^4.5.4
   image_picker: ^1.2.4
   cupertino_ui: ^1.1.8
   material_ui: ^1.13.0

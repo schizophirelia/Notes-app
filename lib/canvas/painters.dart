@@ -577,6 +577,7 @@ class OverlayPainter extends CustomPainter {
     this.lasso = const [],
     this.selectionBox,
     this.eraserAt,
+    this.eraserRadius = 14,
     this.liveTape,
     this.laser = const [],
     this.zoomBox,
@@ -594,6 +595,7 @@ class OverlayPainter extends CustomPainter {
   final List<Offset> lasso;
   final Rect? selectionBox;
   final Offset? eraserAt;
+  final double eraserRadius;
   final Rect? liveTape;
   final List<(Offset, DateTime)> laser;
   final Rect? zoomBox;
@@ -680,7 +682,7 @@ class OverlayPainter extends CustomPainter {
     if (eraserAt != null) {
       canvas.drawCircle(
           eraserAt!,
-          14,
+          eraserRadius,
           Paint()
             ..color = const Color(0x88000000)
             ..style = PaintingStyle.stroke

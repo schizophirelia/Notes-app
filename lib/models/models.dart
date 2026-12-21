@@ -24,7 +24,10 @@ class InkPoint {
 
   Offset get offset => Offset(x, y);
 
-  List<double> toJson() => [x, y, pressure];
+  /// JSON has no way to write "not a number": one bad reading must never
+  /// stop a whole notebook from saving.
+  List<double> toJson() => [_finite(x), _finite(y), _finite(pressure)];
+  static double _finite(double v) => v.isFinite ? v : 0;
   factory InkPoint.fromJson(List<dynamic> j) =>
       InkPoint((j[0] as num).toDouble(), (j[1] as num).toDouble(), (j[2] as num).toDouble());
 }
@@ -83,30 +86,35 @@ class Stroke {
 
   int _jsonKey = 0;
   Map<String, dynamic>? _json;
-  String? _jsonText;
 
   /// The saved form. Cached, because a page can hold thousands of strokes and
   /// is copied for every undo step and save: treat the map as read-only.
   Map<String, dynamic> toJson() {
     final k = _contentKey;
     if (_json != null && _jsonKey == k) return _json!;
-    _jsonText = null;
     _jsonKey = k;
-    return _json = {
-      'id': id,
-      'points': [for (final p in points) p.toJson()],
-      'color': color,
-      'width': width,
-      'tool': tool.name,
-      if (audioId != null) 'audioId': audioId,
-      if (audioMs != null) 'audioMs': audioMs,
-    };
+    return _json = _toMap();
   }
+
+  Map<String, dynamic> _toMap() => {
+        'id': id,
+        'points': [for (final p in points) p.toJson()],
+        'color': color,
+        'width': width,
+        'tool': tool.name,
+        if (audioId != null) 'audioId': audioId,
+        if (audioMs != null) 'audioMs': audioMs,
+      };
+
+  (List<InkPoint>, int, int, double, StrokeTool, String?, int?)? _textOf;
+  String? _text;
 
   /// [toJson] as JSON text, cached the same way, for fast saving.
   String toJsonText() {
-    final j = toJson();
-    return _jsonText ??= jsonEncode(j);
+    final of = (points, points.length, color, width, tool, audioId, audioMs);
+    if (_text != null && _textOf == of) return _text!;
+    _textOf = of;
+    return _text = jsonEncode(_toMap());
   }
 
   factory Stroke.fromJson(Map<String, dynamic> j) => Stroke(
@@ -114,7 +122,7 @@ class Stroke {
         points: [for (final p in j['points'] as List) InkPoint.fromJson(p as List)],
         color: j['color'] as int,
         width: (j['width'] as num).toDouble(),
-        tool: StrokeTool.values.byName(j['tool'] as String? ?? 'pen'),
+        tool: StrokeTool.values.asNameMap()[j['tool']] ?? StrokeTool.pen,
         audioId: j['audioId'] as String?,
         audioMs: j['audioMs'] as int?,
       );
@@ -370,6 +378,9 @@ class NotebookMeta {
 
   bool get locked => lockHash != null;
 
+  /// False for a summary read from a file of an older [version].
+  bool current;
+
   /// Summaries written before [studyLog] and [answerKeys] were added get
   /// rebuilt once.
   static const version = 3;
@@ -389,6 +400,7 @@ class NotebookMeta {
     this.examDate,
     Map<String, int>? studyLog,
     this.answerKeys = 0,
+    this.current = true,
   })  : tags = tags ?? [],
         studyLog = studyLog ?? {};
 
@@ -422,6 +434,7 @@ class NotebookMeta {
         examDate: _dateFrom(j['examDate']),
         studyLog: {for (final e in (j['studyLog'] as Map<String, dynamic>? ?? {}).entries) e.key: e.value as int},
         answerKeys: j['answerKeys'] as int? ?? 0,
+        current: j['v'] == version,
       );
 }
 

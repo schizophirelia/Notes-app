@@ -38,11 +38,14 @@ class SyncState {
     return SyncState(Map<String, dynamic>.from((p['driveSync'] as Map?) ?? const {}));
   }
 
-  Future<void> save(LocalStore store) async {
-    final p = await store.loadPrefs();
-    p['driveSync'] = raw;
-    await store.savePrefs(p);
-  }
+  Future<void> save(LocalStore store) => store.updatePrefs((p) => p['driveSync'] = raw);
+
+  /// Saves what a sync did. The switch and the account are left as they are
+  /// now, since they may have been changed while it ran.
+  Future<void> saveProgress(LocalStore store) => store.updatePrefs((p) {
+        final now = p['driveSync'] as Map? ?? const {};
+        p['driveSync'] = {...raw, 'enabled': now['enabled'], 'email': now['email']};
+      });
 }
 
 /// Copies the library to the "Notes sync" folder in Google Drive so the
@@ -77,7 +80,7 @@ class DriveSync {
     try {
       final state = await SyncState.load(store);
       final n = await _syncTranscripts(state.hashes);
-      await state.save(store);
+      await state.saveProgress(store);
       return n;
     } finally {
       _running = false;
@@ -105,7 +108,9 @@ class DriveSync {
       uploaded++;
     }
 
-    final metas = (await store.listNotebooks()).where((m) => m.deletedAt == null).toList();
+    final all = await store.listNotebooks();
+    final metas = all.where((m) => m.deletedAt == null).toList();
+    final binned = {for (final m in all.where((m) => m.deletedAt != null)) m.id};
     final live = <String>{'library'};
     for (final m in metas) {
       final nbFile = File('${store.notebookDir(m.id).path}/notebook.json');
@@ -148,6 +153,12 @@ class DriveSync {
 
     for (final e in remote.entries.toList()) {
       if (live.contains(e.key)) continue;
+      // Only tidy up what this device put there. On a new or reinstalled
+      // tablet the library starts empty, and Drive holds the only copy.
+      if (!hashes.containsKey(e.key)) continue;
+      // A notebook that is here but can't be read needs its copy in Drive.
+      final id = e.key.split(':').last.split('/').first;
+      if (!live.contains('nb:$id') && !binned.contains(id) && await store.hasNotebook(id)) continue;
       await api.trash(e.value.id);
       hashes.remove(e.key);
       removed++;
@@ -156,7 +167,7 @@ class DriveSync {
     state
       ..lastSync = DateTime.now()
       ..notebooks = metas.length;
-    await state.save(store);
+    await state.saveProgress(store);
     return SyncResult(uploaded, removed, metas.length);
   }
 
@@ -196,7 +207,7 @@ class DriveSync {
       n++;
     }
     for (final e in remote.entries.toList()) {
-      if (live.contains(e.key)) continue;
+      if (live.contains(e.key) || !hashes.containsKey(e.key)) continue;
       await api.trash(e.value.id);
       hashes.remove(e.key);
     }
