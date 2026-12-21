@@ -2,7 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:whisper_kit/whisper_kit.dart';
+// The website can't run whisper.cpp, so it gets a stand-in.
+import 'package:whisper_kit/whisper_kit.dart' if (dart.library.js_interop) 'whisper_web.dart';
 
 import '../models/models.dart';
 import 'transcript_files.dart' show clockOf;

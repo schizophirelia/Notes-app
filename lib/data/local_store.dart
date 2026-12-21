@@ -29,6 +29,12 @@ class LocalStore {
 
   Directory notebookDir(String id) => Directory('${root.path}/$id');
   Directory assetsDir(String id) => Directory('${root.path}/$id/assets');
+  File notebookFile(String id) => File('${notebookDir(id).path}/notebook.json');
+
+  /// The notebook as it was after its last sync: what both this device and
+  /// Drive had, so the next sync can tell who changed what.
+  File syncedFile(String id) => File('${notebookDir(id).path}/synced.json');
+  File get syncedLibraryFile => File('${base.path}/library_synced.json');
   File assetFile(String notebookId, String name) => File('${assetsDir(notebookId).path}/$name');
   File get _foldersFile => File('${base.path}/folders.json');
 
@@ -118,6 +124,7 @@ class LocalStore {
     await sink.close();
     await tmp.rename(f.path);
     await _writeMeta(nb.meta);
+    onSaved?.call(nb.id);
   }
 
   /// Saves library-only changes (title, folder, cover, favorite).
@@ -134,6 +141,22 @@ class LocalStore {
       ..lockHash = meta.lockHash
       ..examDate = meta.examDate;
     await save(nb, touch: false);
+  }
+
+  /// Called with a notebook's id after it was saved (the website sends it to
+  /// Drive then).
+  void Function(String id)? onSaved;
+
+  Future<void> writeSynced(String id, Uint8List bytes) async {
+    await notebookDir(id).create(recursive: true);
+    await _atomicWriteBytes(syncedFile(id), bytes);
+  }
+
+  /// Replaces a notebook with a synced copy.
+  Future<void> adopt(String id, Uint8List bytes, NotebookMeta meta) async {
+    await notebookDir(id).create(recursive: true);
+    await _atomicWriteBytes(notebookFile(id), bytes);
+    await _writeMeta(meta);
   }
 
   Future<void> _writeMeta(NotebookMeta meta) =>
@@ -192,6 +215,12 @@ class LocalStore {
     final name = '${newId()}.$ext';
     await File('${dir.path}/$name').writeAsBytes(bytes);
     return name;
+  }
+
+  Future<void> _atomicWriteBytes(File f, Uint8List bytes) async {
+    final tmp = File('${f.path}.${newId()}.tmp');
+    await tmp.writeAsBytes(bytes);
+    await tmp.rename(f.path);
   }
 
   Future<void> _atomicWrite(File f, String text) async {

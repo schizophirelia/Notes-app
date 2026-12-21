@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../data/local_store.dart';
 import '../models/models.dart';
 import '../models/page_ops.dart';
+import '../sync/merge.dart';
 import 'painters.dart' show checkboxRects;
 import 'shapes.dart';
 import 'smoothing.dart';
@@ -341,13 +342,121 @@ class NotebookController extends ChangeNotifier {
 
   /// Saving waits until you pause, so it never lands mid-stroke.
   void _scheduleSave() {
+    _edited = true;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 1200), flush);
   }
 
   Future<void> flush() async {
     _saveTimer?.cancel();
-    await store.save(notebook);
+    await _save();
+  }
+
+  /// Something changed since the last save. Only then does the notebook
+  /// count as edited now: just looking at it isn't an edit.
+  bool _edited = false;
+
+  Future<void> _save() {
+    final touch = _edited;
+    _edited = false;
+    return store.save(notebook, touch: touch);
+  }
+
+  // ---- changes from elsewhere ----------------------------------------------
+
+  /// In the middle of a pen stroke, a drag or a swipe of the eraser.
+  bool get _midGesture =>
+      liveStroke != null || _erasing || _moving || _resizeBox != null || liveTape != null || lassoPath.isNotEmpty;
+
+  bool _disposed = false;
+
+  /// Waits for the pen to lift. False if it doesn't within a few seconds
+  /// ([orElse] then).
+  Future<bool> settled({bool orElse = false}) async {
+    for (var i = 0; i < 60 && _midGesture && !_disposed; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return !_midGesture || orElse;
+  }
+
+  /// Takes in [synced], what a sync made of [sent] (this notebook as it was
+  /// when the sync began) and the changes made on another device. Anything
+  /// done here in the meantime stays, and so does undo: earlier steps get the
+  /// other device's changes too, so undoing never removes them.
+  ///
+  /// Returns true when nothing was done here in the meantime.
+  bool applySynced(Map<String, dynamic> sent, Map<String, dynamic> synced) {
+    final now = notebook.toJson();
+    final untouched = sameDocument(now, sent);
+    final out = untouched ? synced : applyEdits(sent, now, synced);
+    notebook.sync = versionOf(synced);
+    if (sameDocument(out, now)) return untouched;
+
+    final j = {...out, 'pages': const <dynamic>[]};
+    // Trashed on the website while it is open here: it is being used, so keep it.
+    if (notebook.deletedAt == null) j.remove('deletedAt');
+    final n = Notebook.fromJson(j);
+    List<T> keep<T>(List<T> old, List<T> fresh, Map<String, dynamic> Function(T) json) => [
+          for (final f in fresh) old.where((o) => same(json(o), json(f))).firstOrNull ?? f,
+        ];
+    notebook
+      ..title = n.title
+      ..folderId = n.folderId
+      ..favorite = n.favorite
+      ..design = n.design
+      ..tags = n.tags
+      ..deletedAt = n.deletedAt
+      ..lockHash = n.lockHash
+      ..examDate = n.examDate
+      ..whiteboard = n.whiteboard
+      ..activeKey = n.activeKey
+      ..cards = n.cards
+      ..updatedAt = n.updatedAt
+      ..recordings = keep(notebook.recordings, n.recordings, (r) => r.toJson())
+      ..answerKeys = keep(notebook.answerKeys, n.answerKeys, (k) => k.toJson());
+    // The study timer writes into this map while it runs.
+    notebook.studyLog
+      ..clear()
+      ..addAll(n.studyLog);
+
+    final before = {for (final p in now['pages'] as List) (p as Map)['id'] as String: p as Map<String, dynamic>};
+    final after = {for (final p in out['pages'] as List) (p as Map)['id'] as String: p as Map<String, dynamic>};
+    if (after.isNotEmpty) {
+      final here = page.id;
+      final old = {for (final p in notebook.pages) p.id: p};
+      notebook.pages = [
+        for (final e in after.entries) same(before[e.key], e.value) ? old[e.key]! : NotePage.fromJson(e.value),
+      ];
+      final at = notebook.pages.indexWhere((p) => p.id == here);
+      pageIndex = at >= 0 ? at : pageIndex.clamp(0, notebook.pages.length - 1);
+      if (at < 0) editingTextId = null;
+      for (final stack in [_undoStack, _redoStack]) {
+        for (var i = 0; i < stack.length; i++) {
+          stack[i] = _rebase(stack[i], before, after);
+        }
+      }
+    }
+    final ids = {
+      for (final l in [page.strokes.map((s) => s.id), page.texts.map((t) => t.id)]) ...l,
+      for (final l in [page.stickers.map((s) => s.id), page.images.map((i) => i.id)]) ...l,
+    };
+    selection = selection.where(ids.contains).toSet();
+    if (!ids.contains(editingTextId)) editingTextId = null;
+    notifyListeners();
+    inkRev.value++;
+    return untouched;
+  }
+
+  /// An undo step with the changes between [before] and [after] added.
+  static Map<String, dynamic> _rebase(
+      Map<String, dynamic> e, Map<String, Map<String, dynamic>> before, Map<String, Map<String, dynamic>> after) {
+    if (e['pages'] case final List pages) {
+      return {...e, 'pages': applyPagesEdits(before.values.toList(), pages, after.values.toList())};
+    }
+    final page = e['page'] as Map<String, dynamic>;
+    final b = before[page['id']], a = after[page['id']];
+    if (a == null || b == null || same(a, b)) return e;
+    return {'page': applyPageEdits(b, page, a)};
   }
 
   @override
@@ -360,7 +469,8 @@ class NotebookController extends ChangeNotifier {
     inkRev.dispose();
     openNotebooks.remove(notebook.id);
     if (live[notebook.id] == this) live.remove(notebook.id);
-    store.save(notebook);
+    _disposed = true;
+    _save();
     super.dispose();
   }
 

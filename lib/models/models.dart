@@ -661,6 +661,10 @@ class Notebook {
   /// The key the answers button shows; the first one when unset.
   String? activeKey;
 
+  /// How many saves of each device this copy contains, for merging what the
+  /// tablet and the website changed (see lib/sync/merge.dart).
+  Map<String, int> sync;
+
   AnswerKey? get currentKey => answerKeys.where((k) => k.id == activeKey).firstOrNull ?? answerKeys.firstOrNull;
 
   Notebook({
@@ -681,7 +685,9 @@ class Notebook {
     this.whiteboard = false,
     List<AnswerKey>? answerKeys,
     this.activeKey,
+    Map<String, int>? sync,
   })  : id = id ?? newId(),
+        sync = sync ?? {},
         answerKeys = answerKeys ?? [],
         tags = tags ?? [],
         studyLog = studyLog ?? {},
@@ -747,6 +753,7 @@ class Notebook {
         if (whiteboard) 'whiteboard': true,
         if (answerKeys.isNotEmpty) 'answerKeys': [for (final k in answerKeys) k.toJson()],
         if (activeKey != null) 'activeKey': activeKey,
+        if (sync.isNotEmpty) 'sync': sync,
       };
 
   factory Notebook.fromJson(Map<String, dynamic> j) {
@@ -789,6 +796,7 @@ class Notebook {
           for (final k in j['answerKeys'] as List? ?? const []) AnswerKey.fromJson(k as Map<String, dynamic>)
         ],
         activeKey: j['activeKey'] as String?,
+        sync: {for (final e in (j['sync'] as Map<String, dynamic>? ?? {}).entries) e.key: (e.value as num).toInt()},
       );
 }
 
