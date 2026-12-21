@@ -133,6 +133,7 @@ class DriveSync {
         live.add(akey);
         // Assets never change once written, so upload each one only once.
         if (remote.containsKey(akey)) continue;
+        if (LocalStore.unfinishedAssets.contains(name)) continue; // still recording
         await put(akey, '${m.id}__$name', await e.readAsBytes(), _mime(name), {'kind': 'asset', 'nb': m.id});
       }
     }

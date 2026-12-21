@@ -16,6 +16,7 @@ import 'package:study_app/screens/notebook_screen.dart';
 import 'package:study_app/screens/stats_screen.dart';
 import 'package:study_app/screens/sync_sheet.dart' show AutoSync;
 import 'package:study_app/screens/tool_panels.dart';
+import 'package:study_app/theme.dart';
 import 'package:study_app/ai/neat_ink.dart';
 import 'package:study_app/audio/transcriber.dart';
 import 'package:study_app/math/calculator.dart';
@@ -142,6 +143,71 @@ void main() {
     final saved = await store.loadNotebook(nb.id);
     expect(saved?.pages.first.strokes.length, 2);
   });
+
+  testWidgets('a lecture is recorded, and tapping a word plays from when it was written', (t) async {
+    AutoSync.active = false;
+    final store = await LocalStore.open();
+    final nb = Notebook(title: 'Recording test');
+    await store.save(nb);
+    await t.pumpWidget(MaterialApp(theme: AppTheme.light(), home: NotebookScreen(notebook: nb, store: store)));
+    await settle(t, 20);
+    final c = (t.state(find.byType(NotebookScreen)) as dynamic).c as NotebookController;
+    final mid = t.getCenter(find.byType(NotebookScreen));
+
+    // Record with the real microphone (smoke.yml grants the permission).
+    await t.tap(find.byTooltip('More'));
+    await settle(t, 6);
+    await t.tap(find.text('Record audio'));
+    await settle(t, 6);
+    await t.tap(find.byTooltip('Record'));
+    for (var i = 0; i < 100 && c.recordingId == null; i++) {
+      await settle(t, 2);
+    }
+    expect(c.recordingId, isNotNull, reason: 'recording did not start');
+    await settle(t, 40);
+    await scribble(t, mid, dx: 8);
+    await settle(t, 40);
+    await t.tap(find.text('Stop'));
+    for (var i = 0; i < 50 && LocalStore.unfinishedAssets.isNotEmpty; i++) {
+      await settle(t, 2);
+    }
+    final r = nb.recordings.single;
+    final file = store.assetFile(nb.id, r.file);
+    final word = nb.pages.first.strokes.single;
+    // ignore: avoid_print
+    print('RECORDED: ${r.durationMs} ms, ${await file.length()} bytes, word at ${word.audioMs}');
+    expect(await file.length(), greaterThan(1000));
+    expect(word.audioId, r.id);
+    expect(word.audioMs, greaterThan(3000));
+
+    // The bar closes; a finger tap on the word offers to play it.
+    await t.tap(find.byTooltip('Close audio'));
+    await settle(t, 20); // a hand is ignored right after the pen
+    await t.tapAt(mid + const Offset(40, 20), kind: PointerDeviceKind.touch);
+    await settle(t, 3);
+    await t.tap(find.textContaining('Play 00:'));
+    for (var i = 0; i < 30 && c.playingWord == null; i++) {
+      await settle(t, 1);
+    }
+    expect(c.playingWord, isNotNull, reason: 'nothing played');
+
+    // Played to the end, it can be played again.
+    for (var i = 0; i < 200 && find.byTooltip('Pause').evaluate().isNotEmpty; i++) {
+      await settle(t, 1);
+    }
+    expect(find.byTooltip('Play'), findsOneWidget, reason: 'did not stop at the end');
+    await t.tapAt(mid + const Offset(40, 20), kind: PointerDeviceKind.touch);
+    for (var i = 0; i < 30 && c.playingWord == null; i++) {
+      await settle(t, 1);
+    }
+    expect(c.playingWord, isNotNull, reason: 'did not play a second time');
+    // ignore: avoid_print
+    print('PLAYBACK: ok');
+    await t.tap(find.byTooltip('Close audio'));
+    await settle(t, 5);
+    await t.pumpWidget(const SizedBox());
+    await settle(t, 5);
+  }, timeout: const Timeout(Duration(minutes: 5)));
 
   testWidgets('a recording is transcribed on the device', (t) async {
     if (speechSampleM4a.isEmpty) {

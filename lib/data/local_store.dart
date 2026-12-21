@@ -12,6 +12,10 @@ import '../models/models.dart';
 //   notebooks/<id>/assets/         imported PDF pages and pictures
 //   folders.json                   the folder tree
 class LocalStore {
+  /// Names of asset files still being written (a recording in progress).
+  /// Drive sync waits for them, since it uploads each asset only once.
+  static final Set<String> unfinishedAssets = {};
+
   LocalStore._(this.base) : root = Directory('${base.path}/notebooks');
 
   /// For tests: store everything under [base].

@@ -49,8 +49,8 @@ Future<void> loadFonts() async {
   await (FontLoader('MaterialIcons')..addFont(f('MaterialIcons-Regular.otf'))).load();
   final jakarta = FontLoader('Jakarta');
   for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold', 'ExtraBold']) {
-    jakarta.addFont(Future.value(
-        ByteData.sublistView(File('assets/fonts/jakarta/PlusJakartaSans-$w.ttf').readAsBytesSync())));
+    jakarta.addFont(
+        Future.value(ByteData.sublistView(File('assets/fonts/jakarta/PlusJakartaSans-$w.ttf').readAsBytesSync())));
   }
   await jakarta.load();
   for (final (family, file) in [
@@ -167,7 +167,10 @@ void main() {
       ..inkKey = p1.currentInkKey;
     bio.pages[1].title = 'Cell division';
     bio.pages.add(bio.design.newPage()..title = 'Practice questions');
-    bio.recordings.add(Recording(file: 'rec_demo.m4a', name: 'Lecture 4: cells', durationMs: 2834000));
+    bio.recordings
+        .add(Recording(file: 'rec_demo.m4a', name: 'Lecture 4: cells', durationMs: 2834000, transcript: const [
+      TranscriptLine(0, 'Mitochondria are the powerhouse of the cell: they turn glucose and oxygen into ATP.'),
+    ]));
     for (final (i, st) in p1.strokes.indexed) {
       st
         ..audioId = bio.recordings.first.id
@@ -492,6 +495,21 @@ void main() {
     await expectLater(find.byType(NotebookScreen), matchesGoldenFile('out/13_audio_ruler_zoom.png'));
   });
 
+  testWidgets('tapping a word plays it', (tester) async {
+    await openNotebook(tester, bio);
+    await tester.tap(find.byTooltip('More'));
+    await settle(tester);
+    await tester.tap(find.text('Record audio'));
+    await settle(tester);
+    final c = (tester.state(find.byType(NotebookScreen)) as dynamic).c as NotebookController;
+    await tester.tap(find.byTooltip('Play'));
+    await settle(tester);
+    final word = c.inkMomentAt(bio.pages.first.strokes[2].points.first.offset)!;
+    c.setPlayingWord((word.pageId, word.box));
+    await settle(tester);
+    await expectLater(find.byType(NotebookScreen), matchesGoldenFile('out/34_tap_word_audio.png'));
+  });
+
   testWidgets('split screen', (tester) async {
     await phone(tester, const Size(1600, 1100));
     audioServiceFactory = _PreviewAudio.new;
@@ -585,15 +603,20 @@ void main() {
 
   testWidgets('pen types and text formatting on a Lenovo tab', (tester) async {
     final nb = Notebook(
-        title: 'Pens',
-        design: NotebookDesign(coverColor: 0xFF3949AB, paper: PaperStyle.lined, paperColor: 0xFFFBF6E9));
+        title: 'Pens', design: NotebookDesign(coverColor: 0xFF3949AB, paper: PaperStyle.lined, paperColor: 0xFFFBF6E9));
     final p = nb.pages.first;
     p.strokes.addAll(byBand(strokes(fixtures['bio'] as List)));
     p.texts.addAll([
       TextBlock(x: 110, y: 800, width: 500, fontSize: 30, bold: true, color: 0xFF1E3A8A, text: 'Key terms'),
       TextBlock(
-          x: 110, y: 850, width: 560, fontSize: 26, color: 0xFF37474F, text: '• Osmosis\n• Diffusion\n• Active transport'),
-      TextBlock(x: 660, y: 860, width: 260, fontSize: 30, color: 0xFFD84315, rotation: -12, bold: true, text: 'Test Friday!'),
+          x: 110,
+          y: 850,
+          width: 560,
+          fontSize: 26,
+          color: 0xFF37474F,
+          text: '• Osmosis\n• Diffusion\n• Active transport'),
+      TextBlock(
+          x: 660, y: 860, width: 260, fontSize: 30, color: 0xFFD84315, rotation: -12, bold: true, text: 'Test Friday!'),
     ]);
     await tester.runAsync(() => saved(nb));
     await openNotebook(tester, nb);
@@ -754,8 +777,11 @@ void main() {
         debugShowCheckedModeBanner: false,
         theme: theme(),
         home: QuizScreen(title: 'Biology', questions: [
-          QuizQuestion('Which part of the cell makes energy (ATP)?', ['Nucleus', 'Mitochondria', 'Cell wall', 'Vacuole'],
-              1, 'Mitochondria release energy from glucose through respiration.'),
+          QuizQuestion(
+              'Which part of the cell makes energy (ATP)?',
+              ['Nucleus', 'Mitochondria', 'Cell wall', 'Vacuole'],
+              1,
+              'Mitochondria release energy from glucose through respiration.'),
         ])));
     await settle(tester);
     await tester.tap(find.text('Mitochondria'));
@@ -773,7 +799,8 @@ void main() {
         home: Builder(
             builder: (ctx) => Scaffold(
                 body: Center(
-                    child: FilledButton(onPressed: () => showClaudeSettings(ctx, store), child: const Text('open')))))));
+                    child:
+                        FilledButton(onPressed: () => showClaudeSettings(ctx, store), child: const Text('open')))))));
     await settle(tester);
     await tester.tap(find.text('open'));
     await settle(tester);
@@ -781,7 +808,8 @@ void main() {
   });
 
   testWidgets('flashcards made by claude', (tester) async {
-    final nb = Notebook(title: 'Biology cards', design: NotebookDesign(coverColor: 0xFF1E88E5, paper: PaperStyle.lined));
+    final nb =
+        Notebook(title: 'Biology cards', design: NotebookDesign(coverColor: 0xFF1E88E5, paper: PaperStyle.lined));
     final c = NotebookController(nb, store);
     NotebookAi(c, Claude(store), (p, a, {scale = 1}) async => null).addFlashcards(const [
       ('What does the nucleus do?', 'Holds the DNA and controls the cell'),
@@ -806,9 +834,12 @@ void main() {
     final drive = FakeDrive();
     final folder = drive.addFolder(kInboxFolderName, id: kInboxFolderId);
     final now = DateTime.now();
-    drive.addPdf(folder, 'Calculus practice sheet 4.pdf', List.filled(480000, 1), modified: now.subtract(const Duration(minutes: 3)));
-    drive.addPdf(folder, 'Biology past paper 2023.pdf', List.filled(2300000, 1), modified: now.subtract(const Duration(hours: 5)));
-    drive.addPdf(folder, 'Spanish verbs worksheet.pdf', List.filled(150000, 1), modified: now.subtract(const Duration(days: 2)));
+    drive.addPdf(folder, 'Calculus practice sheet 4.pdf', List.filled(480000, 1),
+        modified: now.subtract(const Duration(minutes: 3)));
+    drive.addPdf(folder, 'Biology past paper 2023.pdf', List.filled(2300000, 1),
+        modified: now.subtract(const Duration(hours: 5)));
+    drive.addPdf(folder, 'Spanish verbs worksheet.pdf', List.filled(150000, 1),
+        modified: now.subtract(const Duration(days: 2)));
     inboxApi = () => DriveApi(drive.token, client: drive.client);
     inboxConfigured = () => true;
     await tester.runAsync(() => DriveInbox.setConnected(store, true));
@@ -878,24 +909,25 @@ void main() {
         Exam(subject: 'Biochemistry', date: DateTime(now.year, now.month, now.day + 19)),
       ]);
     });
-    await tester.pumpWidget(MaterialApp(
-        debugShowCheckedModeBanner: false, theme: theme(), home: StatsScreen(store: store)));
+    await tester
+        .pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: theme(), home: StatsScreen(store: store)));
     await settle(tester);
     final err = tester.takeException();
     if (err != null) fail('stats: $err');
     await expectLater(find.byType(StatsScreen), matchesGoldenFile('out/37_stats.png'));
-    await tester.pumpWidget(MaterialApp(
-        debugShowCheckedModeBanner: false, theme: theme(), home: LibraryScreen(store: store)));
+    await tester
+        .pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: theme(), home: LibraryScreen(store: store)));
     await settle(tester);
     await decodeImages(tester);
     await settle(tester);
     await expectLater(find.byType(LibraryScreen), matchesGoldenFile('out/38_library_streak.png'));
   });
-
 }
 
-
 class _PreviewAudio implements AudioService {
+  final _pos = StreamController<int>.broadcast();
+  final _playing = StreamController<bool>.broadcast();
+
   @override
   Future<bool> hasPermission() async => true;
   @override
@@ -903,7 +935,11 @@ class _PreviewAudio implements AudioService {
   @override
   Future<void> stopRecording() async {}
   @override
-  Future<void> play(String path, {int fromMs = 0}) async {}
+  Future<void> play(String path, {int fromMs = 0}) async {
+    _playing.add(true);
+    _pos.add(fromMs);
+  }
+
   @override
   Future<void> pause() async {}
   @override
@@ -911,10 +947,9 @@ class _PreviewAudio implements AudioService {
   @override
   Future<void> seek(int ms) async {}
   @override
-  Stream<int> get positionMs => const Stream.empty();
+  Stream<int> get positionMs => _pos.stream;
   @override
-  Stream<bool> get playing => const Stream.empty();
+  Stream<bool> get playing => _playing.stream;
   @override
   Future<void> dispose() async {}
-
 }

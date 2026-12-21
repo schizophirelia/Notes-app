@@ -11,6 +11,7 @@ import '../ai/claude.dart';
 import '../ai/notebook_ai.dart';
 import '../audio/audio_controller.dart';
 import '../audio/audio_service.dart';
+import '../audio/transcript_files.dart' show clockOf;
 import '../canvas/notebook_controller.dart';
 import '../canvas/page_canvas.dart';
 import '../data/local_store.dart';
@@ -183,6 +184,43 @@ class _NotebookScreenState extends State<NotebookScreen> {
   int _visiblePage = 0;
   bool _sidebar = false;
   bool _audioOpen = false;
+
+  void _showAudio(bool open) {
+    if (!open) {
+      // Nothing plays, and the pen always writes, once the controls are gone.
+      _audioCtl?.pause();
+      c.tapToPlay = false;
+    }
+    setState(() {
+      _audioOpen = open;
+      _heard = null;
+    });
+  }
+
+  /// A recorded word that was tapped, and where: offers to play it.
+  (AudioMoment, Offset)? _heard;
+  Timer? _heardTimer;
+
+  /// With the audio bar open a tapped word plays at once. Otherwise a small
+  /// button comes up first, so a stray tap never makes noise in class.
+  void _onAudioTap(AudioMoment m, Offset at) {
+    if (_audioOpen) {
+      _audio.playMoment(m);
+      return;
+    }
+    _heardTimer?.cancel();
+    setState(() => _heard = (m, at));
+    _heardTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _heard = null);
+    });
+  }
+
+  void _playHeard(AudioMoment m) {
+    _heardTimer?.cancel();
+    _showAudio(true);
+    _audio.playMoment(m);
+  }
+
   InkRecognizer? _recognizer;
   Timer? _indexTimer;
 
@@ -401,7 +439,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
       case 'split':
         await _splitScreen();
       case 'audio':
-        setState(() => _audioOpen = !_audioOpen);
+        _showAudio(!_audioOpen);
       case 'timer':
         setState(() => _timerOpen = true);
       case 'study':
@@ -528,6 +566,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
     _recognizer?.dispose();
     _timer.dispose();
     _flashTimer?.cancel();
+    _heardTimer?.cancel();
     _activeTimer?.cancel();
     if (_focus && !kIsWeb) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     c.dispose();
@@ -598,7 +637,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
                         IconButton(
                           tooltip: _recording ? 'Recording…' : 'Audio',
                           isSelected: true,
-                          onPressed: () => setState(() => _audioOpen = !_audioOpen),
+                          onPressed: () => _showAudio(!_audioOpen),
                           icon: Icon(_recording ? AppIcons.micOn : AppIcons.mic,
                               color: _recording ? context.pal.danger : null),
                         ),
@@ -654,7 +693,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
                       bottomInset: c.zoomBox != null ? 380 : (_focus ? 24 : 96),
                       onVisiblePage: (i) => setState(() => _visiblePage = i),
                       onOpenLink: _openLink,
-                      onAudioTap: (st) => _audioCtl?.playStroke(st),
+                      onAudioTap: _onAudioTap,
                       onTapGesture: _flash,
                     ),
                   ),
@@ -719,12 +758,25 @@ class _NotebookScreenState extends State<NotebookScreen> {
                       right: 16,
                       child: _TimerCard(t: _timer, onClose: () => setState(() => _timerOpen = false)),
                     ),
+                  if (_heard case (final m, final at))
+                    Positioned(
+                      left: at.dx,
+                      top: math.max(76, at.dy - 26),
+                      child: FractionalTranslation(
+                        translation: const Offset(-0.5, -1),
+                        child: FilledButton.icon(
+                          onPressed: () => _playHeard(m),
+                          icon: Icon(AppIcons.headphones, size: 18),
+                          label: Text('Play ${clockOf(m.ms)}'),
+                        ),
+                      ),
+                    ),
                   if (_audioOpen || _recording)
                     Positioned(
                       top: 72,
                       left: 12,
                       right: 12,
-                      child: Center(child: AudioBar(a: _audio, onClose: () => setState(() => _audioOpen = false))),
+                      child: Center(child: AudioBar(a: _audio, onClose: () => _showAudio(false))),
                     ),
                   if (c.zoomBox != null)
                     Positioned(left: 0, right: 0, bottom: 0, child: _ZoomPanel(c: c, assetsDir: _assets))

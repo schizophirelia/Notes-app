@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
 /// Records lectures and plays them back. Kept behind an interface so tests
@@ -23,16 +24,52 @@ class DeviceAudioService implements AudioService {
   final _player = AudioPlayer();
   String? _loaded;
 
+  static const _channel = MethodChannel('notes/audio');
+
+  DeviceAudioService() {
+    // Keep the file ready after it plays to the end, so a tap can replay it.
+    _player.setReleaseMode(ReleaseMode.stop);
+    // A few updates a second are plenty; the default is one per screen frame.
+    _player.positionUpdater =
+        TimerPositionUpdater(interval: const Duration(milliseconds: 200), getPosition: _player.getCurrentPosition);
+  }
+
+  /// Android silences the microphone of an app that isn't on screen unless it
+  /// shows that it is recording: this keeps a lecture going while you look
+  /// something up in another app or the screen turns off.
+  Future<void> _keepMic(bool on) async {
+    try {
+      await _channel.invokeMethod<void>(on ? 'holdMic' : 'releaseMic');
+    } catch (_) {
+      // Recording still works while the app is open.
+    }
+  }
+
   @override
   Future<bool> hasPermission() => _rec.hasPermission();
 
   @override
-  Future<void> startRecording(String path) =>
-      _rec.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000, numChannels: 1), path: path);
+  Future<void> startRecording(String path) async {
+    await _rec.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          bitRate: 64000,
+          numChannels: 1,
+          // A pause would shift everything after it away from the notes.
+          audioInterruption: AudioInterruptionMode.none,
+          audioRouteChange: AudioRouteChangeMode.follow,
+        ),
+        path: path);
+    await _keepMic(true);
+  }
 
   @override
   Future<void> stopRecording() async {
-    await _rec.stop();
+    try {
+      await _rec.stop();
+    } finally {
+      await _keepMic(false);
+    }
   }
 
   @override
