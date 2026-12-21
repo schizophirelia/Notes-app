@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
 import '../models/models.dart';
+import 'native_ink.dart';
 import 'notebook_controller.dart';
 import 'painters.dart';
 import 'pen_history.dart';
@@ -311,6 +312,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   void initState() {
     super.initState();
     PenHistory.instance.start();
+    NativeInk.instance.init();
     c.inkRev.addListener(_inkChanged);
     c.onJumpToPage = _jumpTo;
     c.onFitWidth = () {
@@ -402,6 +404,26 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
   }
 
   // ---- input -----------------------------------------------------------------
+
+  /// Hands a pen stroke that just started to fast ink (Android draws it
+  /// straight to the screen) when it is plain solid ink.
+  void _beginFastInk(PointerDownEvent e) {
+    final s = c.liveStroke;
+    c.liveIsNative = false;
+    if (s == null || !c.fastInk || e.kind != PointerDeviceKind.stylus || c.tool != Tool.pen) return;
+    if (c.strokeGuide != null || (s.tool != StrokeTool.pen && s.tool != StrokeTool.fountain)) return;
+    if ((s.color >> 24) & 0xFF != 0xFF) return; // see-through ink would double up
+    final px = _scale * MediaQuery.devicePixelRatioOf(context);
+    c.liveIsNative = NativeInk.instance.begin(
+      color: s.color,
+      widthPx: s.width * px,
+      fountain: s.tool == StrokeTool.fountain,
+      pressure: c.pressureOn,
+      feel: c.pressureFeel,
+      smoothing: c.smoothing,
+      unitPx: px,
+    );
+  }
 
   bool _isStylus(PointerEvent e) => e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
 
@@ -620,6 +642,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
         case Tool.highlighter:
           _mode = _Mode.draw;
           c.beginStroke(p, _pressure(e), guide: _rulerGuide(local), timeMs: _ms(e));
+          _beginFastInk(e);
         case Tool.lasso:
           final box = c.selectionBounds;
           final handle = c.resizeHandle;
@@ -1262,7 +1285,8 @@ class _PageView extends StatelessWidget {
                   painter: OverlayPainter(
                     repaint: c.liveTick,
                     // Read when painting, so a tick alone shows them.
-                    liveOf: () => c.liveStroke,
+                    // Fast ink draws a pen stroke itself while it's written.
+                    liveOf: () => c.liveIsNative ? null : c.liveStroke,
                     predicted: c.predicted,
                     lasso: c.lassoPath,
                     selectionBox: c.lassoPath.isEmpty ? c.selectionBounds : null,

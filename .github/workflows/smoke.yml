@@ -63,6 +63,7 @@ jobs:
             adb shell pidof com.zeyad.study.study_app > /dev/null
             adb uninstall com.zeyad.study.study_app
             flutter test integration_test/app_test.dart -d emulator-5554 --reporter expanded
+            bash .github/scripts/inkshots.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -71,3 +72,5 @@ jobs:
             crash.txt
             log.txt
             screen.png
+            ink.txt
+            ink_*.png
