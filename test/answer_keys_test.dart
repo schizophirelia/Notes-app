@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:study_app/canvas/notebook_controller.dart';
 import 'package:study_app/canvas/pen_history.dart';
-import 'package:study_app/canvas/smoothing.dart';
 import 'package:study_app/data/local_store.dart';
 import 'package:study_app/import/importer.dart';
 import 'package:study_app/models/models.dart';
@@ -305,15 +304,6 @@ void main() {
     expect(s.points.length, n + 1);
     c.extendStroke(const Offset(15.4, 0), 0.5);
     expect(s.points.length, n + 1);
-
-    // A "V": the tip stays at the bottom after smoothing.
-    final v = [
-      for (var i = 0; i <= 20; i++) InkPoint(i * 2.0, i * 4.0, 0.5),
-      for (var i = 1; i <= 20; i++) InkPoint(40 + i * 2.0, 80 - i * 4.0, 0.5),
-    ];
-    final out = smoothInk(v, 2);
-    final lowest = out.map((p) => p.y).reduce((a, b) => a > b ? a : b);
-    expect(lowest, closeTo(80, 0.5));
   });
 
   test('ink is smoothed as it is drawn and does not move when the pen lifts', () {

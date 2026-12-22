@@ -19,7 +19,15 @@ class AudioController extends ChangeNotifier {
   final String assetsDir;
 
   Recording? recording; // being recorded now
-  Recording? current; // selected for playback
+
+  /// Selected for playback. Looked up each time, because a sync can replace
+  /// the recordings of an open notebook with newer copies.
+  Recording? get current => recordings.where((r) => r.id == _currentId).firstOrNull;
+  set current(Recording? r) => _currentId = r?.id;
+  String? _currentId;
+  Future<bool>? _starting;
+  bool _disposed = false;
+
   bool playing = false;
   int positionMs = 0;
   DateTime? _startedAt;
@@ -76,6 +84,12 @@ class AudioController extends ChangeNotifier {
   String? get spokenNow => playing ? current?.transcript.where((l) => l.ms <= positionMs + 300).lastOrNull?.text : null;
 
   Future<bool> startRecording() async {
+    if (isRecording) return true;
+    // A second tap on Record while the microphone starts waits for the first.
+    return _starting ??= _start().whenComplete(() => _starting = null);
+  }
+
+  Future<bool> _start() async {
     error = null;
     if (!await service.hasPermission()) {
       error = 'Microphone permission is needed to record.';
@@ -92,6 +106,11 @@ class AudioController extends ChangeNotifier {
       LocalStore.unfinishedAssets.remove(r.file);
       error = couldnt('start recording', e);
       notifyListeners();
+      return false;
+    }
+    if (_disposed) {
+      // The notebook was closed while the microphone was starting.
+      await _finish(r);
       return false;
     }
     recording = r;
@@ -191,11 +210,11 @@ class AudioController extends ChangeNotifier {
   }
 
   Future<void> delete(Recording r) async {
-    if (current == r) {
+    if (current?.id == r.id) {
       if (playing) await service.pause();
       current = null;
     }
-    c.notebook.recordings.remove(r);
+    c.notebook.recordings.removeWhere((x) => x.id == r.id);
     await TranscriptFiles(c.store).remove(r);
     for (final p in c.notebook.pages) {
       for (final s in p.strokes) {
@@ -213,14 +232,28 @@ class AudioController extends ChangeNotifier {
   }
 
   @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
     _tick?.cancel();
     _posSub?.cancel();
     _playSub?.cancel();
     // Leaving the notebook while recording: the notebook is saved right after
     // this, so the recording goes in now and its file is finished after.
     final r = _keepRecording();
-    (r == null ? Future<void>.value() : _finish(r)).whenComplete(service.dispose).ignore();
+    () async {
+      try {
+        await _starting;
+        if (r != null) await _finish(r);
+      } finally {
+        await service.dispose();
+      }
+    }()
+        .ignore();
     super.dispose();
   }
 }

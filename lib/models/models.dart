@@ -1073,7 +1073,6 @@ class Recording {
   DateTime? transcribedAt;
 
   bool get hasTranscript => transcript.isNotEmpty;
-  String get transcriptText => transcript.map((l) => l.text).join(' ');
 
   Recording({
     String? id,

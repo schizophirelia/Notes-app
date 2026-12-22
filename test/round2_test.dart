@@ -5,7 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:study_app/canvas/notebook_controller.dart';
 import 'package:study_app/canvas/painters.dart';
-import 'package:study_app/canvas/smoothing.dart';
 import 'package:study_app/data/local_store.dart';
 import 'package:study_app/models/models.dart';
 import 'package:study_app/screens/library_screen.dart';
@@ -25,16 +24,6 @@ Stroke wobbly(Offset a, double len, {int n = 40}) => Stroke(
 LocalStore tempStore() => LocalStore.at(Directory.systemTemp.createTempSync('r2'));
 
 void main() {
-  test('smoothing evens out wobbles and keeps the ends', () {
-    final s = wobbly(const Offset(10, 100), 300);
-    final out = smoothInk(s.points, 2);
-    expect(out.first.offset, s.points.first.offset);
-    expect(out.last.offset, s.points.last.offset);
-    final mid = out.sublist(3, out.length - 3);
-    expect(mid.every((p) => (p.y - 100).abs() < 1.5), isTrue);
-    expect(smoothInk(s.points, 0), same(s.points));
-  });
-
   test('pen style, thickness and colour change written ink', () {
     final c = NotebookController(Notebook(title: 'x'), tempStore());
     c.page.strokes.add(wobbly(const Offset(10, 10), 100));

@@ -6,7 +6,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:whisper_kit/whisper_kit.dart' if (dart.library.js_interop) 'whisper_web.dart';
 
 import '../models/models.dart';
-import 'transcript_files.dart' show clockOf;
 
 /// How careful transcription is. Both run on the tablet with no internet
 /// once their speech model has been downloaded (a one-time download).
@@ -101,6 +100,3 @@ class DeviceTranscriber implements Transcriber {
 
 /// The transcriber the app uses; tests swap in a fake.
 Transcriber transcriber = DeviceTranscriber();
-
-/// "01:23"-style clock for a transcript line.
-String transcriptClock(int ms) => clockOf(ms);

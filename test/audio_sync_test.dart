@@ -68,6 +68,14 @@ Stroke letter(double x, int ms, {double y = 200, String? id = 'r', StrokeTool to
       audioMs: id == null ? null : ms,
     );
 
+class _SlowStart extends FakeAudio {
+  @override
+  Future<void> startRecording(String path) async {
+    log.add('start');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}
+
 void main() {
   late LocalStore store;
   setUp(() => store = LocalStore.at(Directory.systemTemp.createTempSync('audsync')));
@@ -246,6 +254,36 @@ void main() {
     c.dispose();
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect((await store.loadNotebook(nb.id))!.recordings, hasLength(1));
+  });
+
+  test('a double tap on Record, and leaving while the microphone starts', () async {
+    final nb = Notebook(title: 'Quick');
+    final c = NotebookController(nb, store);
+    final fake = _SlowStart();
+    final a = AudioController(c, fake, store.assetsDir(nb.id).path);
+    final both = [a.startRecording(), a.startRecording()];
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    a.dispose();
+    c.dispose();
+    expect(await Future.wait(both), [false, false]);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(fake.log, ['start', 'stop', 'dispose'], reason: 'the microphone is off again');
+    expect(LocalStore.unfinishedAssets, isEmpty);
+  });
+
+  test('a recording replaced by a sync can still be deleted', () async {
+    final nb = lecture();
+    final c = NotebookController(nb, store);
+    final a = AudioController(c, FakeAudio(), '/x');
+    final before = nb.recordings.single;
+    await a.select(before);
+    nb.recordings = [Recording(id: 'r', file: 'rec.m4a', durationMs: 90000, name: 'Renamed')];
+    expect(a.current!.name, 'Renamed');
+    await a.delete(before);
+    expect(nb.recordings, isEmpty);
+    expect(a.current, isNull);
+    a.dispose();
+    c.dispose();
   });
 
   test('Drive sync waits for a recording to finish before copying it', () async {
