@@ -1251,7 +1251,8 @@ class _Toolbar extends StatelessWidget {
                 }
                 c.formatText(toggleHand: true);
               },
-              icon: Icon(AppIcons.logo, size: 20)),
+              icon: Icon(AppIcons.logo,
+                  size: 20, color: handwriting.ready && c.textInHand ? Theme.of(context).colorScheme.primary : null)),
         IconButton(
             tooltip: 'Bullet points',
             isSelected: (c.editingText?.bullets ?? false),
