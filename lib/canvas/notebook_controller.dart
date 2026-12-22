@@ -2039,6 +2039,13 @@ class NotebookController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Adds a finished recording. It counts as an edit at once, so it is saved
+  /// even when the notebook closes right now.
+  void addRecording(Recording r) {
+    notebook.recordings.add(r);
+    _edits++;
+  }
+
   /// How far into the running recording we are; null when not recording.
   int? get recordingMs =>
       recordingStartedAt == null ? null : DateTime.now().difference(recordingStartedAt!).inMilliseconds;
