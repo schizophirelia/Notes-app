@@ -483,6 +483,8 @@ class PenPanel extends StatelessWidget {
           _SwitchRow('Snap shapes', c.shapeSnap, c.toggleShapeSnap, hint: 'Hold the pen still at the end of a shape'),
           _SwitchRow('Ruler', c.rulerOn, c.toggleRuler),
           const _Label('Pen and touch'),
+          _SwitchRow('Fast ink', c.fastInk, c.toggleFastInk,
+              hint: 'The line is drawn straight to the screen, right under the pen tip'),
           _SwitchRow('Hover dot', c.hoverDot, c.toggleHoverDot, hint: 'A dot under the pen before it touches'),
           _SwitchRow('Pen only', c.stylusOnly, c.toggleStylusOnly,
               hint: 'Fingers scroll and zoom, only the pen writes'),

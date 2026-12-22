@@ -64,6 +64,7 @@ jobs:
             adb uninstall com.zeyad.study.study_app
             (for i in $(seq 1 1500); do adb shell pm grant com.zeyad.study.study_app android.permission.RECORD_AUDIO 2>/dev/null; adb shell dumpsys activity services com.zeyad.study.study_app 2>/dev/null | grep -E "RecordingService|isForeground"; sleep 2; done > service.txt) & echo $! > watch.pid
             flutter test integration_test/app_test.dart -d emulator-5554 --reporter expanded; s=$?; kill $(cat watch.pid); echo "===== RECORDING SERVICE ====="; sort service.txt | uniq -c; exit $s
+            bash .github/scripts/inkshots.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -72,3 +73,5 @@ jobs:
             crash.txt
             log.txt
             screen.png
+            ink.txt
+            ink_*.png

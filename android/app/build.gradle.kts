@@ -75,4 +75,6 @@ dependencies {
     // the maths library.
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     implementation("androidx.javascriptengine:javascriptengine:1.0.0")
+    // Low-latency pen ink: draws the stroke in progress straight to the screen.
+    implementation("androidx.graphics:graphics-core:1.1.0-beta01")
 }

@@ -11,3 +11,8 @@
 # ONNX Runtime (on-device formula reader) binds its Java classes from native code.
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
+
+# Fast ink (androidx.graphics low-latency rendering) calls into native code.
+-keep class androidx.graphics.** { *; }
+-keep class androidx.hardware.** { *; }
+-dontwarn androidx.graphics.**
