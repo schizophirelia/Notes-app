@@ -43,8 +43,9 @@ class DocumentCanvas extends StatefulWidget {
   /// Tapping a page link.
   final ValueChanged<PageLink>? onOpenLink;
 
-  /// Tapping ink that has a recording time (when tap-to-play is on).
-  final ValueChanged<Stroke>? onAudioTap;
+  /// Tapping a word written or typed during a recording; the offset is where
+  /// the tap was, in this widget.
+  final void Function(AudioMoment, Offset)? onAudioTap;
 
   /// A two- or three-finger tap undid or redid something ("Undo"/"Redo").
   final ValueChanged<String>? onTapGesture;
@@ -847,7 +848,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
         if (!cancelled && still && _docDownAt != null) {
           final held = DateTime.now().difference(_downTime ?? DateTime.now()).inMilliseconds;
           final link = held > 650 ? c.linkAt(_docDownAt!) : null;
-          link != null ? c.deleteLink(link.id) : _tapAt(_docDownAt!); // hold a link to remove it
+          link != null ? c.deleteLink(link.id) : _tapAt(_docDownAt!, e.localPosition); // hold a link to remove it
         }
       case _Mode.erase:
         c.endErase();
@@ -900,17 +901,55 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     return true;
   }
 
-  /// A tap with the tool pointer that isn't drawing: links and audio.
-  void _tapAt(Offset p) {
+  /// A tap that isn't drawing, at [p] on the active page: links and audio.
+  void _tapAt(Offset p, Offset local) {
     final link = c.linkAt(p);
     if (link != null) {
       widget.onOpenLink?.call(link);
       return;
     }
-    if (c.tapToPlay) {
-      final s = c.audioStrokeAt(p);
-      if (s != null) widget.onAudioTap?.call(s);
+    if (c.notebook.recordings.isEmpty || c.recordingId != null) return;
+    final m = _textMomentAt(p) ?? c.inkMomentAt(p);
+    if (m != null) widget.onAudioTap?.call(m, local);
+  }
+
+  /// The typed word at [p] on the active page, if it was typed while recording.
+  AudioMoment? _textMomentAt(Offset p) {
+    for (final t in c.page.texts.reversed) {
+      if (t.audio.isEmpty) continue;
+      // Laid out just as [_TextView] shows it.
+      final tp = TextPainter(
+        text: TextSpan(text: t.text, style: DefaultTextStyle.of(context).style.merge(_style(t))),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: math.max(0, t.width - 8));
+      try {
+        final box = Rect.fromLTWH(t.x, t.y, t.width, tp.height + 8);
+        var q = p;
+        if (t.rotation != 0) {
+          final a = -t.rotation * math.pi / 180, d = p - box.center;
+          q = box.center + Offset(d.dx * math.cos(a) - d.dy * math.sin(a), d.dx * math.sin(a) + d.dy * math.cos(a));
+        }
+        if (!box.contains(q)) continue;
+        final origin = box.topLeft + const Offset(4, 4);
+        final at = tp.getPositionForOffset(q - origin);
+        final offset = at.affinity == TextAffinity.upstream ? at.offset - 1 : at.offset;
+        // The far half of a letter gives the position after it.
+        Rect boxOf(AudioSpan a) {
+          final boxes = tp.getBoxesForSelection(TextSelection(baseOffset: a.start, extentOffset: a.end));
+          if (t.rotation != 0 || boxes.isEmpty) return box;
+          return boxes.map((b) => b.toRect()).reduce((a, b) => a.expandToInclude(b)).shift(origin);
+        }
+
+        for (final o in [offset, offset - 1]) {
+          final m = c.textMomentAt(t, o, boxOf);
+          if (m != null) return m;
+        }
+      } finally {
+        tp.dispose();
+      }
     }
+    return null;
   }
 
   /// A one-finger tap when fingers only scroll: reveal tape, open a link.
@@ -925,7 +964,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
       return;
     }
     if (c.toggleCheckboxAt(p)) return;
-    _tapAt(p);
+    _tapAt(p, local);
   }
 
   void _onSignal(PointerSignalEvent e) {
@@ -1259,6 +1298,20 @@ class _PageView extends StatelessWidget {
             ),
           ),
         ),
+        if (c.playingWord case (final id, final word) when id == page.id)
+          Positioned.fromRect(
+            key: const ValueKey('playing-word'),
+            rect: word.inflate(8),
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: const Color(0x334C5FD5),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xCC4C5FD5), width: 2),
+                ),
+              ),
+            ),
+          ),
         if (c.answerFor(page) case final key?)
           Positioned.fill(
             child: IgnorePointer(

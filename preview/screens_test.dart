@@ -167,7 +167,10 @@ void main() {
       ..inkKey = p1.currentInkKey;
     bio.pages[1].title = 'Cell division';
     bio.pages.add(bio.design.newPage()..title = 'Practice questions');
-    bio.recordings.add(Recording(file: 'rec_demo.m4a', name: 'Lecture 4: cells', durationMs: 2834000));
+    bio.recordings
+        .add(Recording(file: 'rec_demo.m4a', name: 'Lecture 4: cells', durationMs: 2834000, transcript: const [
+      TranscriptLine(0, 'Mitochondria are the powerhouse of the cell: they turn glucose and oxygen into ATP.'),
+    ]));
     for (final (i, st) in p1.strokes.indexed) {
       st
         ..audioId = bio.recordings.first.id
@@ -488,6 +491,21 @@ void main() {
     await tester.tap(find.text('Zoom writing window'));
     await settle(tester);
     await expectLater(find.byType(NotebookScreen), matchesGoldenFile('out/13_audio_ruler_zoom.png'));
+  });
+
+  testWidgets('tapping a word plays it', (tester) async {
+    await openNotebook(tester, bio);
+    await tester.tap(find.byTooltip('More'));
+    await settle(tester);
+    await tester.tap(find.text('Record audio'));
+    await settle(tester);
+    final c = (tester.state(find.byType(NotebookScreen)) as dynamic).c as NotebookController;
+    await tester.tap(find.byTooltip('Play'));
+    await settle(tester);
+    final word = c.inkMomentAt(bio.pages.first.strokes[2].points.first.offset)!;
+    c.setPlayingWord((word.pageId, word.box));
+    await settle(tester);
+    await expectLater(find.byType(NotebookScreen), matchesGoldenFile('out/34_tap_word_audio.png'));
   });
 
   testWidgets('split screen', (tester) async {
@@ -905,6 +923,9 @@ void main() {
 }
 
 class _PreviewAudio implements AudioService {
+  final _pos = StreamController<int>.broadcast();
+  final _playing = StreamController<bool>.broadcast();
+
   @override
   Future<bool> hasPermission() async => true;
   @override
@@ -912,7 +933,11 @@ class _PreviewAudio implements AudioService {
   @override
   Future<void> stopRecording() async {}
   @override
-  Future<void> play(String path, {int fromMs = 0}) async {}
+  Future<void> play(String path, {int fromMs = 0}) async {
+    _playing.add(true);
+    _pos.add(fromMs);
+  }
+
   @override
   Future<void> pause() async {}
   @override
@@ -920,9 +945,9 @@ class _PreviewAudio implements AudioService {
   @override
   Future<void> seek(int ms) async {}
   @override
-  Stream<int> get positionMs => const Stream.empty();
+  Stream<int> get positionMs => _pos.stream;
   @override
-  Stream<bool> get playing => const Stream.empty();
+  Stream<bool> get playing => _playing.stream;
   @override
   Future<void> dispose() async {}
 }

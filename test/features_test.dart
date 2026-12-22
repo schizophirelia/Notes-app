@@ -256,7 +256,7 @@ void main() {
     await a.stopRecording();
     final s = nb.pages.first.strokes.single;
     expect(s.audioId, nb.recordings.single.id);
-    await a.playStroke(s);
+    await a.playMoment(c.inkMomentAt(s.points.first.offset)!);
     expect(fake.played!.$1, endsWith(nb.recordings.single.file));
     await a.delete(nb.recordings.single);
     expect(s.audioId, isNull);

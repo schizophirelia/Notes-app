@@ -338,6 +338,7 @@ class DriveSync {
       if (e is! File) continue;
       final name = e.uri.pathSegments.last, key = 'asset:$id/$name';
       if (_remote.containsKey(key) || name.endsWith('.part')) continue;
+      if (LocalStore.unfinishedAssets.contains(name)) continue; // still recording
       final bytes = await e.readAsBytes();
       _remote[key] = await api.put(
           name: '${id}__$name',

@@ -17,6 +17,10 @@ import '../models/models.dart';
 //   *.bak                          the version before the last save, read when
 //                                  the current file is missing or damaged
 class LocalStore {
+  /// Names of asset files still being written (a recording in progress).
+  /// Drive sync waits for them, since it uploads each asset only once.
+  static final Set<String> unfinishedAssets = {};
+
   LocalStore._(this.base) : root = Directory('${base.path}/notebooks');
 
   /// For tests: store everything under [base].

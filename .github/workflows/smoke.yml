@@ -62,7 +62,8 @@ jobs:
             adb exec-out screencap -p > screen.png || true
             adb shell pidof com.zeyad.study.study_app > /dev/null
             adb uninstall com.zeyad.study.study_app
-            flutter test integration_test/app_test.dart -d emulator-5554 --reporter expanded
+            (for i in $(seq 1 1500); do adb shell pm grant com.zeyad.study.study_app android.permission.RECORD_AUDIO 2>/dev/null; adb shell dumpsys activity services com.zeyad.study.study_app 2>/dev/null | grep -E "RecordingService|isForeground"; sleep 2; done > service.txt) & echo $! > watch.pid
+            flutter test integration_test/app_test.dart -d emulator-5554 --reporter expanded; s=$?; kill $(cat watch.pid); echo "===== RECORDING SERVICE ====="; sort service.txt | uniq -c; exit $s
       - uses: actions/upload-artifact@v4
         if: always()
         with:

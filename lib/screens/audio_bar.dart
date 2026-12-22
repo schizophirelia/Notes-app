@@ -39,101 +39,123 @@ class AudioBar extends StatelessWidget {
         }
         final r = a.current ?? (a.recordings.isEmpty ? null : a.recordings.last);
         final dur = (r?.durationMs ?? 0).toDouble();
+        final spoken = a.spokenNow;
         return FloatingBar(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (!onWebsite)
-              IconButton(
-                tooltip: 'Record',
-                onPressed: () async {
-                  final ok = await a.startRecording();
-                  if (!ok && context.mounted && a.error != null) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(a.error!)));
-                  }
-                },
-                icon: Icon(AppIcons.micOn, color: context.pal.danger),
-              ),
-            if (r != null) ...[
-              IconButton.filledTonal(
-                tooltip: a.playing ? 'Pause' : 'Play',
-                onPressed: a.togglePlay,
-                icon: Icon(a.playing ? AppIcons.pause : AppIcons.play),
-              ),
-              PopupMenuButton<String>(
-                tooltip: 'Recordings',
-                onSelected: (id) => a.select(a.recordings.firstWhere((x) => x.id == id)),
-                itemBuilder: (_) => [
-                  for (final x in a.recordings.reversed)
-                    CheckedPopupMenuItem(
-                        value: x.id, checked: x == r, child: Text('${x.name} · ${formatMs(x.durationMs)}')),
-                ],
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Text(r.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              if (!onWebsite)
+                IconButton(
+                  tooltip: 'Record',
+                  onPressed: () async {
+                    final ok = await a.startRecording();
+                    if (!ok && context.mounted && a.error != null) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(a.error!)));
+                    }
+                  },
+                  icon: Icon(AppIcons.micOn, color: context.pal.danger),
+                ),
+              if (r != null) ...[
+                IconButton.filledTonal(
+                  tooltip: a.playing ? 'Pause' : 'Play',
+                  onPressed: a.togglePlay,
+                  icon: Icon(a.playing ? AppIcons.pause : AppIcons.play),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'Recordings',
+                  onSelected: (id) => a.select(a.recordings.firstWhere((x) => x.id == id)),
+                  itemBuilder: (_) => [
+                    for (final x in a.recordings.reversed)
+                      CheckedPopupMenuItem(
+                          value: x.id, checked: x == r, child: Text('${x.name} · ${formatMs(x.durationMs)}')),
+                  ],
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text(r.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  ),
+                ),
+                SizedBox(
+                  width: 160,
+                  child: Slider(
+                    value: a.positionMs.clamp(0, dur.round()).toDouble(),
+                    max: dur <= 0 ? 1 : dur,
+                    onChanged: dur <= 0 ? null : (v) => a.seek(v.round()),
+                  ),
+                ),
+                Text('${formatMs(a.positionMs)} / ${formatMs(r.durationMs)}',
+                    style: TextStyle(fontFeatures: [FontFeature.tabularFigures()], color: context.pal.muted)),
+                const SizedBox(width: 8),
+                ValueListenableBuilder(
+                  valueListenable: TranscriptionJobs.status,
+                  builder: (context, jobs, _) {
+                    final job = jobs[r.id];
+                    if (job != null) {
+                      final (stage, f) = job;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2.4, value: f)),
+                          const SizedBox(width: 8),
+                          Text(f == null ? '$stage…' : '$stage ${(f * 100).round()}%',
+                              style: TextStyle(color: context.pal.muted)),
+                        ]),
+                      );
+                    }
+                    return r.hasTranscript
+                        ? TextButton.icon(
+                            onPressed: () => showTranscript(context, a, r),
+                            icon: Icon(AppIcons.transcript, size: 18),
+                            label: const Text('Transcript'),
+                          )
+                        : onWebsite
+                            ? const SizedBox.shrink()
+                            : TextButton.icon(
+                                onPressed: () => startTranscription(context, a, r),
+                                icon: Icon(AppIcons.transcript, size: 18),
+                                label: const Text('Transcribe'),
+                              );
+                  },
+                ),
+                IconButton(
+                  tooltip: a.c.tapToPlay ? 'The pen plays words: tap to write again' : 'Tap words with the pen too',
+                  isSelected: a.c.tapToPlay,
+                  onPressed: () {
+                    a.c.tapToPlay = !a.c.tapToPlay;
+                    a.c.changed(save: false);
+                  },
+                  icon: Icon(AppIcons.headphones, size: 20),
+                ),
+                IconButton(
+                  tooltip: 'Delete this recording',
+                  onPressed: () => a.delete(r),
+                  icon: Icon(AppIcons.delete, size: 20),
+                ),
+              ] else
+                const Padding(
+                  padding: EdgeInsets.only(right: 8),
+                  child: Text('Record a lecture: your notes will be linked to the audio.'),
+                ),
+              IconButton(tooltip: 'Close audio', onPressed: onClose, icon: Icon(AppIcons.close, size: 18)),
+            ]),
+            if (r != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 620),
+                  child: Text(
+                    a.error ?? spoken ?? 'Tap a word you wrote or typed to hear that moment',
+                    key: const ValueKey('spoken-now'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        color: a.error != null
+                            ? context.pal.danger
+                            : (spoken == null ? context.pal.muted : context.pal.text),
+                        fontSize: spoken == null ? 12.5 : 15),
+                  ),
                 ),
               ),
-              SizedBox(
-                width: 160,
-                child: Slider(
-                  value: a.positionMs.clamp(0, dur.round()).toDouble(),
-                  max: dur <= 0 ? 1 : dur,
-                  onChanged: dur <= 0 ? null : (v) => a.seek(v.round()),
-                ),
-              ),
-              Text('${formatMs(a.positionMs)} / ${formatMs(r.durationMs)}',
-                  style: TextStyle(fontFeatures: [FontFeature.tabularFigures()], color: context.pal.muted)),
-              const SizedBox(width: 8),
-              ValueListenableBuilder(
-                valueListenable: TranscriptionJobs.status,
-                builder: (context, jobs, _) {
-                  final job = jobs[r.id];
-                  if (job != null) {
-                    final (stage, f) = job;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2.4, value: f)),
-                        const SizedBox(width: 8),
-                        Text(f == null ? '$stage…' : '$stage ${(f * 100).round()}%',
-                            style: TextStyle(color: context.pal.muted)),
-                      ]),
-                    );
-                  }
-                  return r.hasTranscript
-                      ? TextButton.icon(
-                          onPressed: () => showTranscript(context, a, r),
-                          icon: Icon(AppIcons.transcript, size: 18),
-                          label: const Text('Transcript'),
-                        )
-                      : onWebsite
-                          ? const SizedBox.shrink()
-                          : TextButton.icon(
-                              onPressed: () => startTranscription(context, a, r),
-                              icon: Icon(AppIcons.transcript, size: 18),
-                              label: const Text('Transcribe'),
-                            );
-                },
-              ),
-              IconButton(
-                tooltip: 'Tap ink to play from when it was written',
-                isSelected: a.c.tapToPlay,
-                onPressed: () {
-                  a.c.tapToPlay = !a.c.tapToPlay;
-                  a.c.changed(save: false);
-                },
-                icon: Icon(AppIcons.headphones, size: 20),
-              ),
-              IconButton(
-                tooltip: 'Delete this recording',
-                onPressed: () => a.delete(r),
-                icon: Icon(AppIcons.delete, size: 20),
-              ),
-            ] else
-              const Padding(
-                padding: EdgeInsets.only(right: 8),
-                child: Text('Record a lecture: your notes will be linked to the audio.'),
-              ),
-            IconButton(tooltip: 'Close audio', onPressed: onClose, icon: Icon(AppIcons.close, size: 18)),
           ]),
         );
       },

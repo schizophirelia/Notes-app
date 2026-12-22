@@ -83,6 +83,16 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     }.start()
                 }
+                "holdMic" -> try {
+                    RecordingService.start(this)
+                    result.success(null)
+                } catch (e: Exception) {
+                    result.error("audio", e.message ?: e.toString(), null)
+                }
+                "releaseMic" -> {
+                    RecordingService.stop(this)
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }

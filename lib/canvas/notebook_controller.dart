@@ -83,6 +83,14 @@ const List<int> kHighlighterColors = [
   0x66A5D6A7, 0x66C5E1A5, 0x66E6EE9C, 0x66BCAAA4, 0x66B0BEC5, //
 ];
 
+/// A word on a page and the moment of a recording it was written or typed at.
+class AudioMoment {
+  const AudioMoment({required this.audioId, required this.ms, required this.pageId, required this.box});
+  final String audioId, pageId;
+  final int ms;
+  final Rect box;
+}
+
 /// All editing state for one open notebook: current tool, the page being
 /// edited, selection, and undo/redo (whole-page snapshots, so every kind of
 /// edit is undoable the same way).
@@ -283,6 +291,9 @@ class NotebookController extends ChangeNotifier {
   /// Replay: while a recording plays, ink written after [replayMs] is faded.
   String? replayId;
   int replayMs = 0;
+
+  /// The word that belongs to the moment being played, and its page.
+  (String, Rect)? playingWord;
 
   /// Zoom writing window: the box on the active page shown magnified.
   Rect? zoomBox;
@@ -889,7 +900,7 @@ class NotebookController extends ChangeNotifier {
       width: hl ? highlighterWidth : penWidth,
       tool: hl ? StrokeTool.highlighter : penStyle,
       audioId: recordingId,
-      audioMs: recordingStartedAt == null ? null : DateTime.now().difference(recordingStartedAt!).inMilliseconds,
+      audioMs: recordingMs,
     );
     _armHold();
     _tick(); // only the overlay draws the stroke in progress
@@ -1590,12 +1601,14 @@ class NotebookController extends ChangeNotifier {
       }
       if (toggleBullets) {
         final on = t.bullets;
-        t.text = [
-          for (final l in t.text.split('\n'))
-            on
-                ? (l.startsWith(TextBlock.bullet) ? l.substring(TextBlock.bullet.length) : l)
-                : (l.isEmpty ? l : '${TextBlock.bullet}$l'),
-        ].join('\n');
+        // One line at a time, so every word keeps its place in a recording.
+        final lines = t.text.split('\n');
+        for (final (i, l) in lines.indexed) {
+          lines[i] = on
+              ? (l.startsWith(TextBlock.bullet) ? l.substring(TextBlock.bullet.length) : l)
+              : (l.isEmpty ? l : '${TextBlock.bullet}$l');
+          t.retext(lines.join('\n'));
+        }
         if (!on && t.text.isEmpty) t.text = TextBlock.bullet;
       }
     }
@@ -1632,14 +1645,14 @@ class NotebookController extends ChangeNotifier {
     final from = page.id;
     final ink = page.strokes.where((s) => selection.contains(s.id) && s.tool.isInk).toList();
     if (ink.isEmpty) return null;
-    final lines = <String>[];
+    final lines = <(String, Stroke?)>[];
     var box = ink.first.bounds;
     for (final s in ink) {
       box = box.expandToInclude(s.bounds);
     }
     for (final line in groupLines(ink)) {
       final t = (await recognize(line)).trim();
-      if (t.isNotEmpty) lines.add(t);
+      if (t.isNotEmpty) lines.add((t, _firstRecorded(line)));
     }
     if (lines.isEmpty || !_backTo(from)) return null;
     final lineH = box.height / lines.length;
@@ -1651,13 +1664,28 @@ class NotebookController extends ChangeNotifier {
         x: box.left,
         y: box.top,
         width: math.max(box.width + 40, 120),
-        text: lines.join('\n'),
+        text: lines.map((l) => l.$1).join('\n'),
         fontSize: size,
         color: ink.first.color);
+    var at = 0;
+    for (final (text, s) in lines) {
+      if (s != null) t.audio.add(AudioSpan(at, at + text.length, s.audioId!, s.audioMs!));
+      at += text.length + 1;
+    }
     page.texts.add(t);
     selection = {t.id};
     changed();
     return t.text;
+  }
+
+  /// The earliest ink in [line] written during a recording: typed text made
+  /// from handwriting still plays from there.
+  static Stroke? _firstRecorded(List<Stroke> line) {
+    Stroke? first;
+    for (final s in line) {
+      if (s.audioId != null && s.audioMs != null && s.audioMs! < (first?.audioMs ?? 1 << 62)) first = s;
+    }
+    return first;
   }
 
   /// Turns all the handwriting on this page into typed text, one text box
@@ -1688,6 +1716,7 @@ class NotebookController extends ChangeNotifier {
           text: text,
           fontSize: size,
           color: line.first.color);
+      if (_firstRecorded(line) case final s?) t.audio.add(AudioSpan(0, text.length, s.audioId!, s.audioMs!));
       page.texts.add(t);
     }
     page.strokes.removeWhere((s) => ids.contains(s.id));
@@ -1706,12 +1735,17 @@ class NotebookController extends ChangeNotifier {
     goToPage(pageIndex + 1);
   }
 
-  void startTextEdit(TextBlock t) => _textBefore = t.text;
+  List<AudioSpan>? _audioBefore;
+
+  void startTextEdit(TextBlock t) {
+    _textBefore = t.text;
+    _audioBefore = t.audio;
+  }
 
   void updateText(String id, String text) {
     final t = page.texts.where((t) => t.id == id).firstOrNull;
     if (t == null) return;
-    t.text = text;
+    t.retext(text, audioId: recordingId, ms: recordingMs);
     // The text box shows what you type itself: nothing else needs redrawing
     // on every key, so the rest of the screen updates when you pause.
     rev++;
@@ -1729,12 +1763,15 @@ class NotebookController extends ChangeNotifier {
         page.texts.remove(t);
       } else if (_textBefore != null && _textBefore != t.text) {
         final now = page.toJson();
-        t.text = _textBefore!;
+        t
+          ..text = _textBefore!
+          ..audio = _audioBefore ?? [];
         checkpoint();
         _replacePage(now);
       }
     }
     _textBefore = null;
+    _audioBefore = null;
     changed();
   }
 
@@ -1968,27 +2005,110 @@ class NotebookController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// How far into the running recording we are; null when not recording.
+  int? get recordingMs =>
+      recordingStartedAt == null ? null : DateTime.now().difference(recordingStartedAt!).inMilliseconds;
+
+  /// Called as a recording plays. The page is only redrawn when the moment
+  /// reaches other ink, so playback costs nothing while you write.
   void setReplay(String? id, int ms) {
-    replayId = id;
+    var redraw = id != replayId;
+    if (id != null && !redraw && ms != replayMs) {
+      final lo = math.min(ms, replayMs), hi = math.max(ms, replayMs);
+      redraw = notebook.pages
+          .any((p) => p.strokes.any((s) => s.audioId == id && (s.audioMs ?? 0) > lo && (s.audioMs ?? 0) <= hi));
+    }
     replayMs = ms;
-    notifyListeners();
+    replayId = id;
+    if (redraw) inkChanged(save: false);
   }
 
-  /// The ink stroke nearest [p] that was written while recording.
-  Stroke? audioStrokeAt(Offset p) {
+  void setPlayingWord((String, Rect)? word) {
+    if (word == playingWord) return;
+    playingWord = word;
+    inkChanged(save: false);
+  }
+
+  bool _hasRecording(String? id) => id != null && notebook.recordings.any((r) => r.id == id);
+
+  /// The handwritten word at [p] on the active page, if it was written while
+  /// recording: the ink nearest the tap plus the letters around it that were
+  /// written in one go. Highlighting only counts where there is no writing.
+  AudioMoment? inkMomentAt(Offset p) {
+    Stroke? nearest(bool ink) {
+      Stroke? best;
+      var bestD = 40.0;
+      for (final s in page.strokes) {
+        if (s.tool.isInk != ink || !s.bounds.inflate(bestD).contains(p) || !_hasRecording(s.audioId)) continue;
+        for (final pt in s.points) {
+          final d = (pt.offset - p).distance;
+          if (d < bestD) {
+            bestD = d;
+            best = s;
+          }
+        }
+      }
+      return best;
+    }
+
+    final s = nearest(true) ?? nearest(false);
+    return s == null ? null : inkMoment(page, s);
+  }
+
+  /// The word [s] is part of, and when it was started.
+  static AudioMoment inkMoment(NotePage page, Stroke s) {
+    const pause = 4000; // a longer stop than this starts something new
+    var box = s.bounds;
+    var first = s.audioMs ?? 0, last = first;
+    if (s.tool.isInk) {
+      final near = [
+        for (final o in page.strokes)
+          if (o != s && o.tool.isInk && o.audioId == s.audioId && ((o.audioMs ?? 0) - first).abs() < 15000) o
+      ];
+      var grew = true;
+      while (grew) {
+        grew = false;
+        // Letters sit closer together than words; about a third of the height
+        // of the writing tells them apart.
+        final gap = (box.height * 0.33).clamp(5.0, 22.0);
+        final reach = Rect.fromLTRB(box.left - gap, box.top - gap / 2, box.right + gap, box.bottom + gap / 2);
+        near.removeWhere((o) {
+          final ms = o.audioMs ?? 0;
+          if (ms < first - pause || ms > last + pause || !reach.overlaps(o.bounds)) return false;
+          box = box.expandToInclude(o.bounds);
+          first = math.min(first, ms);
+          last = math.max(last, ms);
+          return grew = true;
+        });
+      }
+    }
+    return AudioMoment(audioId: s.audioId!, ms: first, pageId: page.id, box: box);
+  }
+
+  /// What was being written [ms] into recording [id]: the last word started
+  /// by then, unless that was a while ago.
+  AudioMoment? writtenAt(String id, int ms) {
     Stroke? best;
-    var bestD = 40.0;
-    for (final s in page.strokes) {
-      if (s.audioId == null || !s.bounds.inflate(30).contains(p)) continue;
-      for (final pt in s.points) {
-        final d = (pt.offset - p).distance;
-        if (d < bestD) {
-          bestD = d;
+    NotePage? on;
+    for (final p in notebook.pages) {
+      for (final s in p.strokes) {
+        final at = s.audioMs ?? 0;
+        if (s.audioId != id || !s.tool.isInk || at > ms || at < ms - 5000) continue;
+        if (best == null || at >= best.audioMs!) {
           best = s;
+          on = p;
         }
       }
     }
-    return best;
+    return best == null ? null : inkMoment(on!, best);
+  }
+
+  /// The typed text at character [offset] of [t], if it was typed while
+  /// recording. [box] is where it is on the page.
+  AudioMoment? textMomentAt(TextBlock t, int offset, Rect Function(AudioSpan) box) {
+    final a = t.audioAt(offset);
+    if (a == null || !_hasRecording(a.audioId)) return null;
+    return AudioMoment(audioId: a.audioId, ms: a.ms, pageId: page.id, box: box(a));
   }
 
   // ---- zoom writing window -------------------------------------------------------

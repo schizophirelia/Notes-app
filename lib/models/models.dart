@@ -136,6 +136,21 @@ class Stroke {
   }
 }
 
+/// Part of a typed text box (characters [start] up to [end]) typed [ms] into
+/// the recording [audioId], so tapping those words plays that moment.
+class AudioSpan {
+  final int start, end, ms;
+  final String audioId;
+  const AudioSpan(this.start, this.end, this.audioId, this.ms);
+
+  List<Object> toJson() => [start, end, audioId, ms];
+  static AudioSpan? fromJson(Object? j) => switch (j) {
+        [final int start, final int end, final String id, final int ms] when end > start =>
+          AudioSpan(start, end, id, ms),
+        _ => null,
+      };
+}
+
 /// A typed (keyboard) text box on the page.
 class TextBlock {
   final String id;
@@ -148,6 +163,10 @@ class TextBlock {
   /// Turned by this many degrees around its centre.
   double rotation;
 
+  /// When each part was typed, for text typed during a recording: in order,
+  /// never overlapping. Text typed at other times has no span.
+  List<AudioSpan> audio;
+
   TextBlock({
     String? id,
     required this.x,
@@ -158,7 +177,66 @@ class TextBlock {
     this.color = 0xFF111111,
     this.bold = false,
     this.rotation = 0,
-  }) : id = id ?? newId();
+    List<AudioSpan>? audio,
+  })  : id = id ?? newId(),
+        audio = audio ?? [];
+
+  /// The recorded moment of the character at [offset], if it has one.
+  AudioSpan? audioAt(int offset) => audio.where((a) => a.start <= offset && offset < a.end).firstOrNull;
+
+  /// Changes the text and keeps [audio] on the characters it belongs to. New
+  /// characters get [ms] of recording [audioId] when one is running;
+  /// replacing a word (a corrected typo) keeps the moment it was first typed.
+  void retext(String next, {String? audioId, int? ms}) {
+    final old = text;
+    text = next;
+    if (old == next || (audio.isEmpty && audioId == null)) return;
+    final most = old.length < next.length ? old.length : next.length;
+    var from = 0;
+    while (from < most && old.codeUnitAt(from) == next.codeUnitAt(from)) {
+      from++;
+    }
+    var tail = 0;
+    while (tail < most - from && old.codeUnitAt(old.length - 1 - tail) == next.codeUnitAt(next.length - 1 - tail)) {
+      tail++;
+    }
+    final oldEnd = old.length - tail, newEnd = next.length - tail, shift = next.length - old.length;
+    final before = <AudioSpan>[], after = <AudioSpan>[];
+    AudioSpan? replaced;
+    for (final a in audio) {
+      if (a.start < from) before.add(AudioSpan(a.start, a.end < from ? a.end : from, a.audioId, a.ms));
+      if (a.end > oldEnd) {
+        after.add(AudioSpan((a.start > oldEnd ? a.start : oldEnd) + shift, a.end + shift, a.audioId, a.ms));
+      }
+      if (a.start < oldEnd && a.end > from) replaced ??= a;
+    }
+    if (newEnd > from) {
+      final id = replaced?.audioId ?? audioId, at = replaced?.ms ?? ms;
+      if (id != null && at != null) {
+        final last = before.lastOrNull;
+        // Letters join the word they are typed onto.
+        final joins = last != null &&
+            last.end == from &&
+            last.audioId == id &&
+            (replaced != null ? last.ms == at : next.substring(from - 1, from).trim().isNotEmpty);
+        if (joins) {
+          before.last = AudioSpan(last.start, newEnd, id, last.ms);
+        } else {
+          before.add(AudioSpan(from, newEnd, id, at));
+        }
+      }
+    }
+    // Typing inside a span split it: join the halves up again.
+    audio = [];
+    for (final a in before.followedBy(after)) {
+      final last = audio.lastOrNull;
+      if (last != null && last.end == a.start && last.audioId == a.audioId && last.ms == a.ms) {
+        audio.last = AudioSpan(last.start, a.end, a.audioId, a.ms);
+      } else {
+        audio.add(a);
+      }
+    }
+  }
 
   static const bullet = '• ';
   bool get bullets => text.isNotEmpty && text.split('\n').every((l) => l.isEmpty || l.startsWith(bullet));
@@ -185,6 +263,7 @@ class TextBlock {
         'color': color,
         if (bold) 'bold': true,
         if (rotation != 0) 'rotation': rotation,
+        if (audio.isNotEmpty) 'audio': [for (final a in audio) a.toJson()],
       };
 
   factory TextBlock.fromJson(Map<String, dynamic> j) => TextBlock(
@@ -197,6 +276,10 @@ class TextBlock {
         color: j['color'] as int? ?? 0xFF111111,
         bold: j['bold'] as bool? ?? false,
         rotation: (j['rotation'] as num?)?.toDouble() ?? 0,
+        audio: [
+          for (final a in j['audio'] as List? ?? const [])
+            if (AudioSpan.fromJson(a) case final span?) span
+        ],
       );
 }
 
