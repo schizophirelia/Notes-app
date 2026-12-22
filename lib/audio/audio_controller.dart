@@ -137,6 +137,7 @@ class AudioController extends ChangeNotifier {
     if (playing) await service.pause();
     current = r;
     positionMs = 0;
+    error = null;
     _tapped = null;
     notifyListeners();
   }
@@ -151,7 +152,7 @@ class AudioController extends ChangeNotifier {
     } else {
       _tapped = null;
       _replay = true;
-      await service.play(pathOf(r), fromMs: positionMs >= r.durationMs - 300 ? 0 : positionMs);
+      await _play(r, positionMs >= r.durationMs - 300 ? 0 : positionMs);
     }
     notifyListeners();
   }
@@ -167,6 +168,15 @@ class AudioController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _play(Recording r, int fromMs) async {
+    error = null;
+    try {
+      await service.play(pathOf(r), fromMs: fromMs);
+    } catch (_) {
+      error = 'There is no sound saved for "${r.name}".';
+    }
+  }
+
   /// Plays what was being said when the word [m] was written.
   Future<void> playMoment(AudioMoment m) async {
     final r = recordings.where((r) => r.id == m.audioId).firstOrNull;
@@ -176,7 +186,7 @@ class AudioController extends ChangeNotifier {
     _tapped = m;
     _replay = false;
     positionMs = (m.ms - leadMs).clamp(0, r.durationMs);
-    await service.play(pathOf(r), fromMs: positionMs);
+    await _play(r, positionMs);
     notifyListeners();
   }
 

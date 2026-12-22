@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/services.dart';
@@ -50,6 +51,9 @@ class DeviceAudioService implements AudioService {
 
   @override
   Future<void> startRecording(String path) async {
+    // A notebook has no assets folder until something is put in it, and the
+    // recorder doesn't make one: the recording would be lost without a word.
+    await File(path).parent.create(recursive: true);
     await _rec.start(
         const RecordConfig(
           encoder: AudioEncoder.aacLc,

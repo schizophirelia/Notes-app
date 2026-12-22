@@ -139,13 +139,15 @@ class AudioBar extends StatelessWidget {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 620),
                   child: Text(
-                    spoken ?? 'Tap a word you wrote or typed to hear that moment',
+                    a.error ?? spoken ?? 'Tap a word you wrote or typed to hear that moment',
                     key: const ValueKey('spoken-now'),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                        color: spoken == null ? context.pal.muted : context.pal.text,
+                        color: a.error != null
+                            ? context.pal.danger
+                            : (spoken == null ? context.pal.muted : context.pal.text),
                         fontSize: spoken == null ? 12.5 : 15),
                   ),
                 ),

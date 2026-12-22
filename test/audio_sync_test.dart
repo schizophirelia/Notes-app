@@ -53,6 +53,11 @@ class FakeAudio implements AudioService {
   Future<void> dispose() async => log.add('dispose');
 }
 
+class _NoSound extends FakeAudio {
+  @override
+  Future<void> play(String path, {int fromMs = 0}) async => throw Exception('no file');
+}
+
 /// A letter: a short upright stroke at [x] written [ms] into recording [id].
 Stroke letter(double x, int ms, {double y = 200, String? id = 'r', StrokeTool tool = StrokeTool.pen}) => Stroke(
       points: [for (var i = 0; i <= 6; i++) InkPoint(x + i * 2, y + i * 5, 0.5)],
@@ -187,6 +192,16 @@ void main() {
     await a.togglePlay();
     fake.pos.add(21000);
     expect(c.replayId, 'r');
+    a.dispose();
+    c.dispose();
+  });
+
+  test('a recording whose sound is missing says so', () async {
+    final nb = lecture();
+    final c = NotebookController(nb, store);
+    final a = AudioController(c, _NoSound(), '/x');
+    await a.togglePlay();
+    expect(a.error, 'There is no sound saved for "Recording".');
     a.dispose();
     c.dispose();
   });
