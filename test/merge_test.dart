@@ -307,7 +307,10 @@ void main() {
     c.dispose();
     NotebookController.live.clear();
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect((await a.sync()).uploaded, 0, reason: 'only looking is not an edit');
+    final copy = drive.byKey('nb:$id')!['content'];
+    await a.sync();
+    expect(drive.byKey('nb:$id')!['content'], copy, reason: 'only looking is not an edit');
+    expect((await a.sync()).uploaded, 0);
   });
 
   test('folders made on both devices are all kept, and a deleted one goes', () async {

@@ -108,7 +108,9 @@ class DriveApi {
       if (headers != null) req.headers.addAll(headers);
       if (body is String) req.body = body;
       if (body is List<int>) req.bodyBytes = body;
-      final res = await http.Response.fromStream(await _http.send(req));
+      // A connection that stalls must not leave a sync waiting for ever.
+      final sent = await _http.send(req).timeout(const Duration(minutes: 5));
+      final res = await http.Response.fromStream(sent).timeout(const Duration(minutes: 5));
       if (res.statusCode == 401 && attempt == 0) continue;
       if (res.statusCode >= 200 && res.statusCode < 300) return res;
       throw DriveError(_explain(res), status: res.statusCode);

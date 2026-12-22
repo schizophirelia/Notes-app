@@ -210,7 +210,7 @@ void main() {
 
   test('pens and colours chosen on the website are there on the next visit', () async {
     final web = await site();
-    await web.store.savePrefs({'penOnly': false});
+    await web.store.updatePrefs((p) => p['penOnly'] = false);
     await Future<void>.delayed(Duration.zero);
     expect((await (await site()).store.loadPrefs())['penOnly'], isFalse);
   });

@@ -34,9 +34,7 @@ class TemplateStore {
   }
 
   Future<void> _save(List<PageTemplate> all) async {
-    final p = await store.loadPrefs();
-    p['templates'] = [for (final t in all) t.toJson()];
-    await store.savePrefs(p);
+    await store.updatePrefs((p) => p['templates'] = [for (final t in all) t.toJson()]);
   }
 
   File fileOf(PageTemplate t) => File('${store.templatesDir.path}/${t.file}');

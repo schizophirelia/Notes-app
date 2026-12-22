@@ -68,11 +68,14 @@ class SyncState {
     return SyncState(Map<String, dynamic>.from((p['driveSync'] as Map?) ?? const {}));
   }
 
-  Future<void> save(LocalStore store) async {
-    final p = await store.loadPrefs();
-    p['driveSync'] = raw;
-    await store.savePrefs(p);
-  }
+  Future<void> save(LocalStore store) => store.updatePrefs((p) => p['driveSync'] = raw);
+
+  /// Saves what a sync did. The switch and the account are left as they are
+  /// now, since they may have been changed while it ran.
+  Future<void> saveProgress(LocalStore store) => store.updatePrefs((p) {
+        final now = p['driveSync'] as Map? ?? const {};
+        p['driveSync'] = {...raw, 'enabled': now['enabled'], 'email': now['email']};
+      });
 }
 
 /// Keeps the library and the "Notes sync" folder in Google Drive the same, in
@@ -117,7 +120,7 @@ class DriveSync {
     try {
       final state = await SyncState.load(store);
       final n = await _syncTranscripts(state.hashes);
-      await state.save(store);
+      await state.saveProgress(store);
       return n;
     } finally {
       _running = false;
@@ -147,14 +150,18 @@ class DriveSync {
       final here = <String>{};
       for (final m in await store.listNotebooks()) {
         here.add(m.id);
-        await _syncNotebook(m, quiet);
+        try {
+          await _syncNotebook(m, quiet);
+        } on FormatException {
+          // One side is damaged: leave both as they are, and sync the rest.
+        }
       }
       // In Drive but not here: made on the website or another tablet, or
       // deleted here for good.
       for (final e in _remote.entries.toList()) {
         if (!e.key.startsWith('nb:')) continue;
         final id = e.key.substring(3);
-        if (here.contains(id) || await store.notebookFile(id).exists()) continue;
+        if (here.contains(id) || await store.hasNotebook(id)) continue;
         if (state.hashes.containsKey(e.key) && await _unchangedInDrive(e.key)) {
           await _trashNotebook(id);
         } else {
@@ -170,15 +177,19 @@ class DriveSync {
       return SyncResult(_uploaded, _removed, n, received: _received);
     } finally {
       // Also after an error, so what did sync isn't done again.
-      await state.save(store);
+      await state.saveProgress(store);
       if (_received > 0) received.value++;
     }
   }
 
   static String _md5(List<int> b) => md5.convert(b).toString();
 
-  Future<String> _stamp(String id) async {
-    final s = await store.notebookFile(id).stat();
+  /// The same for whole notebooks and recordings, off the screen's thread so
+  /// the pen never waits for it.
+  static Future<String> _hash(Uint8List b) async => b.length < 100 << 10 ? _md5(b) : await compute(_md5, b);
+
+  String _stamp(String id) {
+    final s = store.notebookFile(id).statSync();
     return '${s.size}:${s.modified.millisecondsSinceEpoch}';
   }
 
@@ -216,24 +227,25 @@ class DriveSync {
 
     final open = NotebookController.live[id];
     final Uint8List bytes;
+    final String hash;
     Json? snapshot;
     if (open != null) {
       if (sameInDrive && quiet) return;
       if (!await open.settled()) return; // mid-stroke: next time
       snapshot = open.notebook.toJson();
       bytes = utf8.encode(open.notebook.toJsonText());
+      hash = await _hash(bytes);
     } else {
       final f = store.notebookFile(id);
       if (!await f.exists()) return;
-      final stamp = await _stamp(id);
+      final stamp = _stamp(id);
       if (sameInDrive && state.stamps[key] == stamp) return _sendAssets(id);
-      bytes = await f.readAsBytes();
-      if (sameInDrive && state.hashes[key] == _md5(bytes)) {
+      (bytes, hash) = await compute(_readHashed, f.path);
+      if (sameInDrive && state.hashes[key] == hash) {
         state.stamps[key] = stamp;
         return _sendAssets(id);
       }
     }
-    final hash = _md5(bytes);
 
     // Pictures first, so the website never gets a notebook without them.
     if (!deleted) await _sendAssets(id);
@@ -250,14 +262,14 @@ class DriveSync {
     );
     if (done == null) {
       state.hashes[key] = hash;
-      if (open == null) state.stamps[key] = await _stamp(id);
+      if (open == null) state.stamps[key] = _stamp(id);
       return;
     }
     if (done.changedHere) {
       await _fetchAssets(id, (await compute(_digest, done.bytes)).assets);
       _received++;
     }
-    await _adopt(id, bytes, snapshot, done.bytes);
+    await _adopt(id, bytes, hash, snapshot, done.bytes);
     state.remotes[key] = done.file.md5;
     _remote[key] = done.file;
     if (done.uploaded) {
@@ -268,31 +280,36 @@ class DriveSync {
 
   /// Makes the local notebook what was just synced ([synced]), keeping
   /// anything written since the copy that was synced ([sent]) was taken.
-  Future<void> _adopt(String id, Uint8List sent, Json? snapshot, Uint8List synced) async {
+  Future<void> _adopt(String id, Uint8List sent, String sentHash, Json? snapshot, Uint8List synced) async {
     final key = 'nb:$id';
     final f = store.notebookFile(id);
     var clean = true;
     // Written before the notebook: if the app dies in between, the next sync
     // sees an older notebook and merges with care.
     await store.writeSynced(id, synced);
-    final open = NotebookController.live[id];
-    if (open != null) {
-      await open.settled(orElse: true);
-      clean =
-          open.applySynced(snapshot ?? jsonDecode(utf8.decode(sent)) as Json, jsonDecode(utf8.decode(synced)) as Json);
-      await store.save(open.notebook, touch: false);
-    } else {
-      final now = await f.exists() ? await f.readAsBytes() : sent;
-      if (listEquals(now, sent)) {
-        await store.adopt(id, synced, (await compute(_digest, synced)).meta);
-      } else {
-        clean = false;
-        final merged = await compute(_catchUp, (sent, now, synced));
-        await store.adopt(id, merged, (await compute(_digest, merged)).meta);
+    while (true) {
+      if (NotebookController.live.containsKey(id)) {
+        final Json from = snapshot ?? await compute(_decode, sent), to = await compute(_decode, synced);
+        await NotebookController.live[id]?.settled(orElse: true);
+        final open = NotebookController.live[id];
+        if (open == null) continue; // closed just now
+        clean = open.applySynced(from, to);
+        await store.save(open.notebook, touch: false);
+        break;
+      }
+      final stamp = _stamp(id);
+      final (now, nowHash) = await f.exists() ? await compute(_readHashed, f.path) : (sent, sentHash);
+      clean = nowHash == sentHash;
+      final next = clean ? synced : await compute(_catchUp, (sent, now, synced));
+      final meta = (await compute(_digest, next)).meta;
+      // Opened or saved in the meantime: look again rather than overwrite it.
+      if (await store.adopt(id, next, meta,
+          onlyIf: () => !NotebookController.live.containsKey(id) && _stamp(id) == stamp)) {
+        break;
       }
     }
-    _state.hashes[key] = clean ? _md5(await f.readAsBytes()) : '';
-    clean ? _state.stamps[key] = await _stamp(id) : _state.stamps.remove(key);
+    _state.hashes[key] = clean ? (await compute(_readHashed, f.path)).$2 : '';
+    clean ? _state.stamps[key] = _stamp(id) : _state.stamps.remove(key);
   }
 
   Future<void> _receiveNew(String id, DriveFile file) async {
@@ -307,8 +324,8 @@ class DriveSync {
     await store.writeSynced(id, bytes);
     await store.adopt(id, bytes, d.meta);
     final key = 'nb:$id';
-    _state.hashes[key] = _state.remotes[key] = _md5(bytes);
-    _state.stamps[key] = await _stamp(id);
+    _state.hashes[key] = _state.remotes[key] = await _hash(bytes);
+    _state.stamps[key] = _stamp(id);
     _received++;
   }
 
@@ -328,7 +345,7 @@ class DriveSync {
           bytes: bytes,
           mime: mimeOf(name),
           props: {'key': key, 'kind': 'asset', 'nb': id});
-      _state.hashes[key] = _md5(bytes);
+      _state.hashes[key] = await _hash(bytes);
       _uploaded++;
     }
   }
@@ -467,7 +484,7 @@ class DriveSync {
       n++;
     }
     for (final e in remote.entries.toList()) {
-      if (live.contains(e.key)) continue;
+      if (live.contains(e.key) || !hashes.containsKey(e.key)) continue;
       await api.trash(e.value.id);
       hashes.remove(e.key);
     }
@@ -500,9 +517,15 @@ const kLibraryVersion = 2;
   return (assets: assetsIn(j), meta: Notebook.fromJson(j).meta);
 }
 
+Json _decode(Uint8List bytes) => jsonDecode(utf8.decode(bytes)) as Json;
+
+(Uint8List, String) _readHashed(String path) {
+  final bytes = File(path).readAsBytesSync();
+  return (bytes, md5.convert(bytes).toString());
+}
+
 /// The synced copy plus what was written here while it was syncing.
 Uint8List _catchUp((Uint8List, Uint8List, Uint8List) v) {
-  Json read(Uint8List b) => jsonDecode(utf8.decode(b)) as Json;
-  final synced = read(v.$3);
-  return utf8.encode(jsonEncode(applyEdits(read(v.$1), read(v.$2), synced)..[kSyncField] = synced[kSyncField]));
+  final synced = _decode(v.$3);
+  return utf8.encode(jsonEncode(applyEdits(_decode(v.$1), _decode(v.$2), synced)..[kSyncField] = synced[kSyncField]));
 }

@@ -339,7 +339,8 @@ class WebNotes extends ChangeNotifier {
   /// Pens, colours and the like from an earlier visit in this browser.
   Future<void> _restorePrefs(Uint8List bytes) async {
     try {
-      await store.savePrefs(jsonDecode(utf8.decode(bytes)) as Json);
+      final kept = jsonDecode(utf8.decode(bytes)) as Json;
+      await store.updatePrefs((p) => p.addAll(kept));
     } catch (_) {}
   }
 

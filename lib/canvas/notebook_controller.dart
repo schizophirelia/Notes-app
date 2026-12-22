@@ -88,9 +88,18 @@ const List<int> kHighlighterColors = [
 /// edit is undoable the same way).
 class NotebookController extends ChangeNotifier {
   NotebookController(this.notebook, this.store) {
+    _open.putIfAbsent(notebook.id, () => []).add(this);
     openNotebooks.add(notebook.id);
     live[notebook.id] = this;
   }
+
+  /// Every controller per notebook, oldest first: following links can open
+  /// one notebook twice, on top of itself.
+  static final _open = <String, List<NotebookController>>{};
+
+  /// Work that finishes after the notebook was closed (a transcription, an
+  /// answer from Claude) may still land here: it is saved, not shown.
+  bool _disposed = false;
 
   /// The controller of each notebook open on screen, by notebook id.
   static final live = <String, NotebookController>{};
@@ -102,13 +111,16 @@ class NotebookController extends ChangeNotifier {
   /// Ticks while a stroke, lasso or laser is being drawn. Only the overlay
   /// layer listens, so the rest of the screen is not rebuilt for every point.
   final ValueNotifier<int> liveTick = ValueNotifier(0);
-  void _tick() => liveTick.value++;
+  void _tick() {
+    if (!_disposed) liveTick.value++;
+  }
 
   /// Bumped on every real change; painters compare it to skip repaints.
   int rev = 0;
 
   @override
   void notifyListeners() {
+    if (_disposed) return;
     _uiTimer?.cancel();
     _uiTimer = null;
     rev++;
@@ -123,11 +135,17 @@ class NotebookController extends ChangeNotifier {
   Timer? _uiTimer;
 
   void inkChanged({bool save = true}) {
-    rev++;
-    inkRev.value++;
+    if (!_disposed) {
+      rev++;
+      inkRev.value++;
+      _notifySoon();
+    }
+    if (save) _scheduleSave();
+  }
+
+  void _notifySoon() {
     _uiTimer?.cancel();
     _uiTimer = Timer(const Duration(milliseconds: 400), notifyListeners);
-    if (save) _scheduleSave();
   }
 
   final Notebook notebook;
@@ -342,24 +360,69 @@ class NotebookController extends ChangeNotifier {
 
   /// Saving waits until you pause, so it never lands mid-stroke.
   void _scheduleSave() {
-    _edited = true;
+    _edits++;
     _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 1200), flush);
+    if (_disposed) {
+      _autosave();
+    } else {
+      _saveTimer = Timer(const Duration(milliseconds: 1200), _autosave);
+    }
   }
 
+  Timer? _prepareTimer;
+
+  /// The first save after opening needs every stroke's saved form, which for
+  /// a thick notebook is a noticeable freeze. This works them out ahead, a
+  /// few milliseconds at a time, and never while the pen is down.
+  void prepareSave() {
+    final strokes = [for (final p in notebook.pages) ...p.strokes];
+    var next = 0;
+    if (strokes.isEmpty) return;
+    _prepareTimer?.cancel();
+    _prepareTimer = Timer.periodic(const Duration(milliseconds: 20), (timer) {
+      if (liveStroke != null) return;
+      final spent = Stopwatch()..start();
+      while (next < strokes.length && spent.elapsedMilliseconds < 4) {
+        strokes[next++].toJsonText();
+      }
+      if (next == strokes.length) timer.cancel();
+    });
+  }
+
+  /// Counts edits, to know whether everything so far is on disk.
+  int _edits = 0, _savedEdits = 0;
+
+  /// Saves now, whether or not anything changed.
   Future<void> flush() async {
     _saveTimer?.cancel();
-    await _save();
+    final upTo = _edits;
+    // Just looking at a notebook doesn't make it edited now.
+    await store.save(notebook, touch: upTo != _savedEdits);
+    _savedEdits = math.max(_savedEdits, upTo);
+    _saveFailing = false;
   }
 
-  /// Something changed since the last save. Only then does the notebook
-  /// count as edited now: just looking at it isn't an edit.
-  bool _edited = false;
+  /// Saves now if there is anything new. Never throws: a save that fails is
+  /// reported through [onSaveFailed] and tried again.
+  Future<void> saveIfChanged() async {
+    if (_edits != _savedEdits) await _autosave();
+  }
 
-  Future<void> _save() {
-    final touch = _edited;
-    _edited = false;
-    return store.save(notebook, touch: touch);
+  /// Told once when saving starts to fail (the tablet is full, say).
+  void Function(Object error)? onSaveFailed;
+  bool _saveFailing = false;
+
+  Future<void> _autosave() async {
+    try {
+      await flush();
+    } catch (e) {
+      if (_disposed) return;
+      _saveTimer?.cancel();
+      _saveTimer = Timer(const Duration(seconds: 10), _autosave);
+      if (_saveFailing) return;
+      _saveFailing = true;
+      onSaveFailed?.call(e);
+    }
   }
 
   // ---- changes from elsewhere ----------------------------------------------
@@ -367,8 +430,6 @@ class NotebookController extends ChangeNotifier {
   /// In the middle of a pen stroke, a drag or a swipe of the eraser.
   bool get _midGesture =>
       liveStroke != null || _erasing || _moving || _resizeBox != null || liveTape != null || lassoPath.isNotEmpty;
-
-  bool _disposed = false;
 
   /// Waits for the pen to lift. False if it doesn't within a few seconds
   /// ([orElse] then).
@@ -461,16 +522,25 @@ class NotebookController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _saveTimer?.cancel();
     _uiTimer?.cancel();
+    _prepareTimer?.cancel();
     _holdTimer?.cancel();
     _laserTimer?.cancel();
     liveTick.dispose();
     inkRev.dispose();
-    openNotebooks.remove(notebook.id);
-    if (live[notebook.id] == this) live.remove(notebook.id);
-    _disposed = true;
-    _save();
+    viewRect.dispose();
+    final left = _open[notebook.id]?..remove(this);
+    if (left == null || left.isEmpty) {
+      _open.remove(notebook.id);
+      openNotebooks.remove(notebook.id);
+      live.remove(notebook.id);
+    } else {
+      live[notebook.id] = left.last;
+    }
+    // Opening a notebook counts as using it, even when nothing was written.
+    _edits == _savedEdits ? store.touch(notebook).ignore() : _autosave();
     super.dispose();
   }
 
@@ -478,6 +548,7 @@ class NotebookController extends ChangeNotifier {
 
   Future<void> loadPenPrefs() async {
     final p = await store.loadPrefs();
+    if (_disposed) return;
     customColors = [for (final c in p['customColors'] as List? ?? []) c as int];
     customHighlighterColors = [for (final c in p['customHighlighterColors'] as List? ?? []) c as int];
     presets = [for (final j in p['penPresets'] as List? ?? []) PenPreset.fromJson(j as List)];
@@ -509,7 +580,10 @@ class NotebookController extends ChangeNotifier {
 
   Future<void> _savePenPrefs() async {
     if (!_penPrefsLoaded) return; // don't overwrite saved choices with defaults
-    final p = await store.loadPrefs();
+    await store.updatePrefs(_writePenPrefs);
+  }
+
+  void _writePenPrefs(Map<String, dynamic> p) {
     p['customColors'] = customColors;
     p['customHighlighterColors'] = customHighlighterColors;
     p['penPresets'] = [for (final x in presets) x.toJson()];
@@ -531,7 +605,6 @@ class NotebookController extends ChangeNotifier {
     p['penWidth'] = penWidth;
     p['hlColor'] = highlighterColor;
     p['hlWidth'] = highlighterWidth;
-    await store.savePrefs(p);
   }
 
   /// Adds a colour from the picker and makes it current.
@@ -943,12 +1016,12 @@ class NotebookController extends ChangeNotifier {
     strokeGuide = null;
     final s = liveStroke;
     liveStroke = null;
+    predicted.clear();
     if (s == null) return;
     if (s.tool.isInk && _isTap(s) && toggleCheckboxAt(s.points.first.offset)) {
       notifyListeners();
       return; // a tap on a to-do box ticks it instead of leaving a dot
     }
-    predicted.clear();
     // Smoothing already happened as the points came in, so the stroke stays
     // exactly as drawn. It only finishes at the spot where the pen lifted.
     if (!_snapped && !guided && _filter != null && _raw.length > 1 && s.points.length > 1) {
@@ -1198,16 +1271,17 @@ class NotebookController extends ChangeNotifier {
     inkChanged(save: false);
   }
 
-  // Resize: scale the selection about its top-left corner. The originals are
-  // kept so repeated small drags don't accumulate rounding.
-  Map<String, dynamic>? _resizeFrom;
+  // Resize: scale the selection about its top-left corner. Copies of the
+  // selected items as they were are kept, so repeated small drags don't
+  // accumulate rounding; everything else on the page is left alone.
+  NotePage? _resizeFrom;
   Rect? _resizeBox;
 
   void beginResize() {
     _resizeBox = selectionBounds;
     if (_resizeBox == null) return;
     checkpoint();
-    _resizeFrom = page.toJson();
+    _resizeFrom = NotePage.fromJson({...page.toJson(withStrokes: false), ..._selectedJson()});
   }
 
   void resizeTo(Offset p) {
@@ -1215,43 +1289,46 @@ class NotebookController extends ChangeNotifier {
     if (box == null || from == null) return;
     final anchor = box.topLeft;
     final f = ((p - anchor).distance / (box.bottomRight - anchor).distance).clamp(0.15, 8.0);
-    final orig = NotePage.fromJson(from);
-    page.strokes = [
-      for (final s in orig.strokes)
-        if (selection.contains(s.id)) (s..scaleAbout(anchor, f)) else s
-    ];
-    page.texts = [
-      for (final t in orig.texts)
-        if (selection.contains(t.id))
-          (t
-            ..x = anchor.dx + (t.x - anchor.dx) * f
-            ..y = anchor.dy + (t.y - anchor.dy) * f
-            ..width = t.width * f
-            ..fontSize = (t.fontSize * f).clamp(6, 200).toDouble())
-        else
-          t
-    ];
-    page.stickers = [
-      for (final s in orig.stickers)
-        if (selection.contains(s.id))
-          (s
-            ..x = anchor.dx + (s.x - anchor.dx) * f
-            ..y = anchor.dy + (s.y - anchor.dy) * f
-            ..size = s.size * f)
-        else
-          s
-    ];
-    page.images = [
-      for (final i in orig.images)
-        if (selection.contains(i.id))
-          (i
-            ..x = anchor.dx + (i.x - anchor.dx) * f
-            ..y = anchor.dy + (i.y - anchor.dy) * f
-            ..width = i.width * f
-            ..height = i.height * f)
-        else
-          i
-    ];
+    double sx(double x) => anchor.dx + (x - anchor.dx) * f;
+    double sy(double y) => anchor.dy + (y - anchor.dy) * f;
+    final strokes = {for (final s in from.strokes) s.id: s};
+    for (final s in page.strokes) {
+      final o = strokes[s.id];
+      if (o == null) continue;
+      s
+        ..points = o.points
+        ..width = o.width
+        ..scaleAbout(anchor, f);
+    }
+    final texts = {for (final t in from.texts) t.id: t};
+    for (final t in page.texts) {
+      final o = texts[t.id];
+      if (o == null) continue;
+      t
+        ..x = sx(o.x)
+        ..y = sy(o.y)
+        ..width = o.width * f
+        ..fontSize = (o.fontSize * f).clamp(6, 200).toDouble();
+    }
+    final stickers = {for (final s in from.stickers) s.id: s};
+    for (final s in page.stickers) {
+      final o = stickers[s.id];
+      if (o == null) continue;
+      s
+        ..x = sx(o.x)
+        ..y = sy(o.y)
+        ..size = o.size * f;
+    }
+    final images = {for (final i in from.images) i.id: i};
+    for (final i in page.images) {
+      final o = images[i.id];
+      if (o == null) continue;
+      i
+        ..x = sx(o.x)
+        ..y = sy(o.y)
+        ..width = o.width * f
+        ..height = o.height * f;
+    }
     inkChanged(save: false);
   }
 
@@ -1525,11 +1602,6 @@ class NotebookController extends ChangeNotifier {
     changed();
   }
 
-  /// Reads the selected handwriting and replaces it with a typed text box,
-  /// one line of text per line of writing. Returns the text, or null if
-  /// nothing could be read.
-  static List<List<Stroke>> groupLinesForText(List<Stroke> s) => groupLines(s);
-
   /// Reads the selected handwriting (and any selected typed text) as text.
   Future<String> readSelection(Future<String> Function(List<Stroke>) recognize) async {
     final ink = page.strokes.where((s) => selection.contains(s.id) && s.tool.isInk).toList();
@@ -1537,14 +1609,27 @@ class NotebookController extends ChangeNotifier {
       for (final t in page.texts)
         if (selection.contains(t.id)) t.text.replaceAll(TextBlock.bullet, '')
     ];
-    for (final line in groupLinesForText(ink)) {
+    for (final line in groupLines(ink)) {
       final t = (await recognize(line)).trim();
       if (t.isNotEmpty) out.add(t);
     }
     return out.join('\n');
   }
 
+  /// Makes page [id] the current one again after waiting for something, in
+  /// case you moved on meanwhile. False when the page is gone.
+  bool _backTo(String id) {
+    final i = indexOfPage(id);
+    if (i < 0) return false;
+    activatePage(i);
+    return true;
+  }
+
+  /// Reads the selected handwriting and replaces it with a typed text box,
+  /// one line of text per line of writing. Returns the text, or null if
+  /// nothing could be read.
   Future<String?> convertSelectionToText(Future<String> Function(List<Stroke>) recognize) async {
+    final from = page.id;
     final ink = page.strokes.where((s) => selection.contains(s.id) && s.tool.isInk).toList();
     if (ink.isEmpty) return null;
     final lines = <String>[];
@@ -1552,11 +1637,11 @@ class NotebookController extends ChangeNotifier {
     for (final s in ink) {
       box = box.expandToInclude(s.bounds);
     }
-    for (final line in groupLinesForText(ink)) {
+    for (final line in groupLines(ink)) {
       final t = (await recognize(line)).trim();
       if (t.isNotEmpty) lines.add(t);
     }
-    if (lines.isEmpty) return null;
+    if (lines.isEmpty || !_backTo(from)) return null;
     final lineH = box.height / lines.length;
     final size = (lineH / 1.6).clamp(12.0, 64.0);
     checkpoint();
@@ -1578,14 +1663,15 @@ class NotebookController extends ChangeNotifier {
   /// Turns all the handwriting on this page into typed text, one text box
   /// per written line, each where the line was. Returns how many lines.
   Future<int> convertPageToText(Future<String> Function(List<Stroke>) recognize) async {
+    final from = page.id;
     final ink = page.strokes.where((s) => s.tool.isInk).toList();
     if (ink.isEmpty) return 0;
     final made = <(List<Stroke>, String)>[];
-    for (final line in groupLinesForText(ink)) {
+    for (final line in groupLines(ink)) {
       final t = (await recognize(line)).trim();
       if (t.isNotEmpty) made.add((line, t));
     }
-    if (made.isEmpty) return 0;
+    if (made.isEmpty || !_backTo(from)) return 0;
     checkpoint();
     final ids = <String>{};
     for (final (line, text) in made) {
@@ -1629,8 +1715,7 @@ class NotebookController extends ChangeNotifier {
     // The text box shows what you type itself: nothing else needs redrawing
     // on every key, so the rest of the screen updates when you pause.
     rev++;
-    _uiTimer?.cancel();
-    _uiTimer = Timer(const Duration(milliseconds: 400), notifyListeners);
+    _notifySoon();
     _scheduleSave();
   }
 
@@ -1700,7 +1785,8 @@ class NotebookController extends ChangeNotifier {
   }
 
   void movePage(int from, int to) {
-    if (from == to) return;
+    final n = notebook.pages.length;
+    if (from == to || from < 0 || to < 0 || from >= n || to >= n) return;
     checkpointPages();
     final p = notebook.pages.removeAt(from);
     notebook.pages.insert(to, p);

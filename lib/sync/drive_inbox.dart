@@ -50,30 +50,25 @@ class DriveInbox {
   static Future<Map<String, dynamic>> _state(LocalStore store) async =>
       Map<String, dynamic>.from((await store.loadPrefs())['driveInbox'] as Map? ?? const {});
 
-  static Future<void> _save(LocalStore store, Map<String, dynamic> state) async {
-    final p = await store.loadPrefs();
-    p['driveInbox'] = state;
-    await store.savePrefs(p);
-  }
+  static Future<void> _update(LocalStore store, void Function(Map<String, dynamic> state) change) =>
+      store.updatePrefs((p) {
+        final s = Map<String, dynamic>.from(p['driveInbox'] as Map? ?? const {});
+        change(s);
+        p['driveInbox'] = s;
+      });
 
   /// True once the person has connected Drive for PDFs from Claude.
   static Future<bool> connected(LocalStore store) async => (await _state(store))['connected'] == true;
 
   static Future<void> setConnected(LocalStore store, bool on) async {
-    final s = await _state(store);
-    s['connected'] = on;
     if (!on) waiting.value = 0;
-    await _save(store, s);
+    await _update(store, (s) => s['connected'] = on);
   }
 
   /// Whether new PDFs are added to the Inbox folder by themselves.
   static Future<bool> autoImport(LocalStore store) async => (await _state(store))['auto'] as bool? ?? true;
 
-  static Future<void> setAutoImport(LocalStore store, bool on) async {
-    final s = await _state(store);
-    s['auto'] = on;
-    await _save(store, s);
-  }
+  static Future<void> setAutoImport(LocalStore store, bool on) => _update(store, (s) => s['auto'] = on);
 
   /// The PDFs in the Inbox, newest first. Imports whose notebook was deleted
   /// count as new again.
@@ -179,23 +174,11 @@ class DriveInbox {
   }
 
   /// Downloads [pdf] (or its answer key) to a temporary file and returns its path.
-  Future<String> download(InboxPdf pdf, {bool answers = false}) async {
-    final file = answers ? pdf.answers! : pdf.file;
-    final bytes = await api.download(file.id);
-    final dir = Directory('${store.base.path}/inbox_cache');
-    await dir.create(recursive: true);
-    final f = File('${dir.path}/${file.id}.pdf');
-    await f.writeAsBytes(bytes, flush: true);
-    return f.path;
-  }
+  Future<String> download(InboxPdf pdf, {bool answers = false}) => downloadFile(answers ? pdf.answers! : pdf.file);
 
   /// Remembers that [pdf] now lives in notebook [notebookId].
   Future<void> markImported(InboxPdf pdf, String notebookId) async {
-    final s = await _state(store);
-    final imported = Map<String, dynamic>.from(s['imported'] as Map? ?? const {});
-    imported[pdf.file.id] = notebookId;
-    s['imported'] = imported;
-    await _save(store, s);
+    await _update(store, (s) => s['imported'] = {...s['imported'] as Map? ?? const {}, pdf.file.id: notebookId});
     if (waiting.value > 0) waiting.value--;
   }
 
@@ -204,11 +187,8 @@ class DriveInbox {
   static Future<Set<String>> removedKeys(LocalStore store) async =>
       {for (final id in (await _state(store))['keysRemoved'] as List? ?? const []) id as String};
 
-  static Future<void> forgetKey(LocalStore store, String driveId) async {
-    final s = await _state(store);
-    s['keysRemoved'] = {...await removedKeys(store), driveId}.toList();
-    await _save(store, s);
-  }
+  static Future<void> forgetKey(LocalStore store, String driveId) =>
+      _update(store, (s) => s['keysRemoved'] = {...s['keysRemoved'] as List? ?? const [], driveId}.toList());
 
   /// Deletes downloaded copies once they've been turned into pages.
   Future<void> clearCache() async {

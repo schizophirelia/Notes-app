@@ -20,17 +20,27 @@ class PageRenderer {
     if (bytes == null) return null;
     final codec = await ui.instantiateImageCodec(bytes);
     final img = (await codec.getNextFrame()).image;
+    codec.dispose();
     _images[file] = img;
     return img;
   }
 
-  /// Renders [page] at [scale] pixels per page point. With [withTapes] the
-  /// revision tapes are drawn (covered); otherwise the answers show.
-  Future<ui.Image> render(NotePage page, {double scale = 1.6, bool withTapes = false}) async {
+  /// The longest side of a picture, in pixels. A whiteboard that has grown
+  /// would otherwise need more memory than the tablet has.
+  static const _maxSide = 6000.0;
+
+  /// Renders [page], or just [area] of it, at [scale] pixels per page point
+  /// (less when that would be huge). With [withTapes] the revision tapes are
+  /// drawn (covered); otherwise the answers show.
+  Future<ui.Image> render(NotePage page, {double scale = 1.6, bool withTapes = false, Rect? area}) async {
     final w = page.width, h = page.height;
+    final part = area ?? Offset.zero & Size(w, h);
+    scale = math.min(scale, _maxSide / math.max(part.width, part.height));
     final rec = ui.PictureRecorder();
     final canvas = Canvas(rec);
-    canvas.scale(scale);
+    canvas
+      ..scale(scale)
+      ..translate(-part.left, -part.top);
     final size = Size(w, h);
     canvas.drawRect(Offset.zero & size, Paint()..color = Color(page.paperColor));
     PaperPainter(page.paper, color: page.paperColor, background: page.images.isEmpty).paint(canvas, size);
@@ -71,7 +81,8 @@ class PageRenderer {
     if (page.checked.isNotEmpty) CheckPainter(page).paint(canvas, size);
     if (withTapes) TapePainter(page.tapes, const {}).paint(canvas, size);
     final pic = rec.endRecording();
-    final img = await pic.toImage((w * scale).round(), (h * scale).round());
+    final img =
+        await pic.toImage(math.max(1, (part.width * scale).round()), math.max(1, (part.height * scale).round()));
     pic.dispose();
     return img;
   }
@@ -108,24 +119,19 @@ class PageRenderer {
   static Future<Uint8List> rgba(ui.Image img) async =>
       (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!.buffer.asUint8List();
 
-  void dispose() {
+  /// Lets go of the pictures loaded so far.
+  void clear() {
     for (final i in _images.values) {
       i.dispose();
     }
     _images.clear();
   }
 
+  void dispose() => clear();
+
   /// PNG of one area of a page, for snipping.
   Future<Uint8List?> renderArea(NotePage page, Rect area, {double scale = 2.5}) async {
-    final full = await render(page, scale: scale, withTapes: true);
-    final rec = ui.PictureRecorder();
-    final canvas = Canvas(rec);
-    final src = Rect.fromLTWH(area.left * scale, area.top * scale, area.width * scale, area.height * scale);
-    canvas.drawImageRect(full, src, Offset.zero & src.size, Paint()..filterQuality = FilterQuality.medium);
-    final pic = rec.endRecording();
-    final img = await pic.toImage(src.width.round(), src.height.round());
-    pic.dispose();
-    full.dispose();
+    final img = await render(page, scale: scale, withTapes: true, area: area);
     final data = await img.toByteData(format: ui.ImageByteFormat.png);
     img.dispose();
     return data?.buffer.asUint8List();

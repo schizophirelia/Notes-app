@@ -152,12 +152,22 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
     _lefts = lefts;
   }
 
-  Offset _pageOrigin(int i) => Offset(_lefts[i], _tops[i]);
+  /// A page added, removed or undone since the last build: positions have
+  /// to follow before anything looks up a page by number.
+  void _layoutIfStale() {
+    if (_tops.length != c.notebook.pages.length) _layout();
+  }
+
+  Offset _pageOrigin(int i) {
+    _layoutIfStale();
+    return Offset(_lefts[i], _tops[i]);
+  }
 
   Rect _pageRect(int i) => _pageOrigin(i) & Size(c.notebook.pages[i].width, c.notebook.pages[i].height);
 
   /// The page under a document point, or the nearest one.
   int _pageAt(Offset d) {
+    _layoutIfStale();
     var best = 0;
     var bestDist = double.infinity;
     for (var i = 0; i < _tops.length; i++) {
@@ -236,6 +246,7 @@ class _DocumentCanvasState extends State<DocumentCanvas> with SingleTickerProvid
 
   /// Pages close enough to the screen to be built.
   (int, int) _rangeNow() {
+    _layoutIfStale();
     if (_viewport.isEmpty || _tops.isEmpty) return (-1, -1);
     final visible = Rect.fromPoints(_toDoc(Offset.zero), _toDoc(_viewport.bottomRight(Offset.zero)))
         .inflate(math.max(_viewport.width, _viewport.height) / _scale * 0.6);
@@ -1175,6 +1186,7 @@ class _PageView extends StatelessWidget {
     this.hideTapes = false,
     this.showZoomBox = true,
     this.shadow = true,
+    this.shownWidth,
   });
   final NotePage page;
   final NotebookController c;
@@ -1182,6 +1194,10 @@ class _PageView extends StatelessWidget {
   final String assetsDir;
   final Offset? eraserAt;
   final bool hideTapes, showZoomBox, shadow;
+
+  /// How wide the page is on screen when it is a small preview, so its
+  /// pictures are decoded small too. Null for the page being worked on.
+  final double? shownWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -1211,7 +1227,10 @@ class _PageView extends StatelessWidget {
             top: img.y,
             width: img.width,
             height: img.height,
-            child: _CroppedImage(item: img, file: File('$assetsDir/${img.file}')),
+            child: _CroppedImage(
+                item: img,
+                file: File('$assetsDir/${img.file}'),
+                scale: shownWidth == null ? null : shownWidth! / page.width),
           ),
         for (final st in page.stickers)
           Positioned(
@@ -1245,7 +1264,11 @@ class _PageView extends StatelessWidget {
             child: IgnorePointer(
               child: Opacity(
                 opacity: c.answersOpacity,
-                child: Image(image: assetImage(File('$assetsDir/$key')), fit: BoxFit.fill, gaplessPlayback: true),
+                child: Image(
+                    image: assetImage(File('$assetsDir/$key')),
+                    fit: BoxFit.fill,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, __, ___) => const SizedBox.shrink()),
               ),
             ),
           ),
@@ -1268,6 +1291,7 @@ class _PageView extends StatelessWidget {
                     lasso: c.lassoPath,
                     selectionBox: c.lassoPath.isEmpty ? c.selectionBounds : null,
                     eraserAt: eraserAt,
+                    eraserRadius: c.eraserRadius,
                     liveTapeOf: () => c.liveTape,
                     laser: c.laser,
                     zoomBox: showZoomBox ? c.zoomBox : null,
@@ -1284,9 +1308,12 @@ class _PageView extends StatelessWidget {
 
 /// Shows the [cropTop, cropBottom] slice of an image file.
 class _CroppedImage extends StatelessWidget {
-  const _CroppedImage({required this.item, required this.file});
+  const _CroppedImage({required this.item, required this.file, this.scale});
   final ImageItem item;
   final File file;
+
+  /// Set for small previews: how much smaller than the page they are shown.
+  final double? scale;
 
   @override
   Widget build(BuildContext context) {
@@ -1295,9 +1322,9 @@ class _CroppedImage extends StatelessWidget {
     // Decode at about the size it is shown on this screen (a 2560 px Lenovo
     // panel needs more than a phone), in steps so zooming reuses the cache.
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    final want = (item.width * dpr * 1.1 / 256).ceil() * 256;
+    final want = (item.width * (scale ?? 1) * dpr * 1.1 / 256).ceil() * 256;
     final image = Image(
-      image: ResizeImage(assetImage(file), width: want.clamp(512, 2048)),
+      image: ResizeImage(assetImage(file), width: want.clamp(scale == null ? 512 : 256, 2048)),
       width: item.width,
       height: fullH,
       fit: BoxFit.fill,
@@ -1457,7 +1484,14 @@ class PagePreview extends StatelessWidget {
         width: width,
         height: width * page.height / page.width,
         child: FittedBox(
-          child: _PageView(page: page, c: c, active: false, assetsDir: assetsDir, hideTapes: hideTapes, shadow: false),
+          child: _PageView(
+              page: page,
+              c: c,
+              active: false,
+              assetsDir: assetsDir,
+              hideTapes: hideTapes,
+              shadow: false,
+              shownWidth: width),
         ),
       ),
     );

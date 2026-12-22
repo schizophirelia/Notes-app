@@ -91,25 +91,21 @@ class AiBudget {
   }
 
   Future<void> setCap(double cap) async {
-    final p = await store.loadPrefs();
-    p['aiCap'] = cap;
-    await store.savePrefs(p);
+    await store.updatePrefs((p) => p['aiCap'] = cap);
   }
 
-  Future<void> add(double usd, {DateTime? now}) async {
-    final p = await store.loadPrefs();
-    final m = monthKey(now ?? DateTime.now());
-    final u = Map<String, dynamic>.from((p['aiUsage'] as Map?) ?? const {});
-    if (u['month'] != m) {
-      u
-        ..clear()
-        ..['month'] = m;
-    }
-    u['usd'] = ((u['usd'] as num?) ?? 0) + usd;
-    u['requests'] = ((u['requests'] as int?) ?? 0) + 1;
-    p['aiUsage'] = u;
-    await store.savePrefs(p);
-  }
+  Future<void> add(double usd, {DateTime? now}) => store.updatePrefs((p) {
+        final m = monthKey(now ?? DateTime.now());
+        final u = Map<String, dynamic>.from((p['aiUsage'] as Map?) ?? const {});
+        if (u['month'] != m) {
+          u
+            ..clear()
+            ..['month'] = m;
+        }
+        u['usd'] = ((u['usd'] as num?) ?? 0) + usd;
+        u['requests'] = ((u['requests'] as int?) ?? 0) + 1;
+        p['aiUsage'] = u;
+      });
 
   /// Refuses a request that could push the month over the cap. [worstCase]
   /// is the most the request can cost (all of max_tokens used).
@@ -160,8 +156,14 @@ class HttpTransport implements AiTransport {
         ..set('anthropic-beta', _fallbackBeta);
       req.add(utf8.encode(jsonEncode(body)));
       final res = await req.close().timeout(const Duration(minutes: 4));
-      final text = await res.transform(utf8.decoder).join();
-      final json = text.isEmpty ? <String, dynamic>{} : jsonDecode(text) as Map<String, dynamic>;
+      final text = await res.transform(utf8.decoder).join().timeout(const Duration(minutes: 4));
+      Map<String, dynamic> json;
+      try {
+        json = jsonDecode(text) as Map<String, dynamic>;
+      } catch (_) {
+        if (res.statusCode == 200) throw AiError('Claude\'s answer didn\'t come through. Try again.');
+        json = {}; // an error page from something in between
+      }
       if (res.statusCode != 200) {
         final msg = (json['error'] as Map?)?['message'] as String? ?? 'HTTP ${res.statusCode}';
         throw AiError(switch (res.statusCode) {
