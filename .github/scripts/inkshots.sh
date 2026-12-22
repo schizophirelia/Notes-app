@@ -17,4 +17,6 @@ done
 wait "$pid"
 code=$?
 cat ink.txt
+python3 -m pip install -q pillow > /dev/null 2>&1 || true
+python3 .github/scripts/shot_report.py ink_MID.png ink_AFTER.png || true
 exit $code
