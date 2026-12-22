@@ -33,7 +33,11 @@ class Backup {
   static bool _included(String rel) =>
       !rel.endsWith('.tmp') &&
       !rel.endsWith('.bak') &&
-      (rel.startsWith('notebooks/') || rel.startsWith('templates/') || rel == 'folders.json' || rel == 'prefs.json');
+      (rel.startsWith('notebooks/') ||
+          rel.startsWith('templates/') ||
+          rel == 'folders.json' ||
+          rel == 'desk.json' ||
+          rel == 'prefs.json');
 
   /// Restores a backup. Notebooks in the backup replace the same notebook on
   /// this device; everything else here is kept. Returns how many notebooks
@@ -56,7 +60,8 @@ class Backup {
         await _mergeFolders(f.content);
         continue;
       }
-      if (rel == 'prefs.json' && await out.exists()) continue; // keep this device's settings
+      // Keep this device's settings and desk.
+      if ((rel == 'prefs.json' || rel == 'desk.json') && await out.exists()) continue;
       await out.writeAsBytes(f.content);
     }
     store.forgetPrefs();

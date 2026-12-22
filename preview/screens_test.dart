@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:study_app/data/local_store.dart';
 import 'package:study_app/models/models.dart';
+import 'package:study_app/desk/desk_screen.dart';
 import 'package:study_app/screens/design_sheet.dart';
 import 'package:study_app/screens/library_screen.dart';
 import 'package:study_app/screens/notebook_screen.dart';
@@ -542,6 +543,31 @@ void main() {
     await decodeImages(tester);
     await settle(tester);
     await expectLater(find.byType(LibraryScreen), matchesGoldenFile('out/16_library_dark.png'));
+  });
+
+  testWidgets('desk', (tester) async {
+    await phone(tester, const Size(1600, 1000));
+    await tester.runAsync(() => store.updatePrefs((p) => p['deskHintSeen'] = true));
+    for (final night in [false, true]) {
+      dark = night;
+      addTearDown(() => dark = false);
+      await tester.pumpWidget(MaterialApp(
+          key: ValueKey(night),
+          debugShowCheckedModeBanner: false,
+          theme: theme(),
+          home: DeskScreen(store: store, onOpen: (_) async {}, examBadge: examCountdown)));
+      await settle(tester);
+      final c = tester.state<DeskScreenState>(find.byType(DeskScreen)).c;
+      c.showAll();
+      await settle(tester);
+      await expectLater(find.byType(DeskScreen), matchesGoldenFile('out/35_desk${night ? '_dark' : ''}.png'));
+      if (night) continue;
+      final sheet = c.layout.items.firstWhere((i) => i.id == worksheet.id);
+      c.flyTo(sheet.rect.inflate(10), most: 5);
+      await settle(tester);
+      await settle(tester);
+      await expectLater(find.byType(DeskScreen), matchesGoldenFile('out/36_desk_close.png'));
+    }
   });
 
   testWidgets('dark notebook', (tester) async {
