@@ -39,6 +39,7 @@ void main() {
     expect(NativeInk.instance.available, isTrue);
     c.setColor(0xFFE53935); // red, easy to find in the screenshots
     c.setWidth(6);
+    c.shapeSnap = false; // the slow emulator pauses mid-stroke, which would snap it to a shape
     await wait(t, 300);
 
     final dpr = t.view.devicePixelRatio;
