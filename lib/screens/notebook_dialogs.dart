@@ -16,6 +16,7 @@ import '../export/pdf_export.dart';
 import '../models/models.dart';
 import '../widgets/app_icons.dart';
 import '../errors.dart';
+import '../widgets/asset_image.dart' show onWebsite;
 
 // ---- export -------------------------------------------------------------------
 
@@ -49,7 +50,10 @@ Future<void> showExportDialog(BuildContext context, NotebookController c) async 
               title: const Text('Keep revision tape covering answers'),
             ),
           const SizedBox(height: 6),
-          Text('Save it to Google Drive or your files, or share it to any app.',
+          Text(
+              onWebsite
+                  ? 'It goes to your computer\'s downloads.'
+                  : 'Save it to Google Drive or your files, or share it to any app.',
               style: TextStyle(color: context.pal.muted)),
         ]),
         actions: [
@@ -57,9 +61,10 @@ Future<void> showExportDialog(BuildContext context, NotebookController c) async 
           OutlinedButton.icon(
               onPressed: () => Navigator.pop(ctx, 'save'),
               icon: Icon(AppIcons.backup),
-              label: const Text('Save to Drive or files')),
-          FilledButton.icon(
-              onPressed: () => Navigator.pop(ctx, 'share'), icon: Icon(AppIcons.share), label: const Text('Share')),
+              label: Text(onWebsite ? 'Download' : 'Save to Drive or files')),
+          if (!onWebsite)
+            FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx, 'share'), icon: Icon(AppIcons.share), label: const Text('Share')),
         ],
       ),
     ),

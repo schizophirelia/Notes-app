@@ -13,6 +13,7 @@ import '../models/models.dart';
 import 'notebook_controller.dart';
 import 'painters.dart';
 import 'pen_history.dart';
+import '../widgets/asset_image.dart';
 import '../widgets/keyboard.dart';
 
 const double kPageGap = 28;
@@ -1244,7 +1245,7 @@ class _PageView extends StatelessWidget {
             child: IgnorePointer(
               child: Opacity(
                 opacity: c.answersOpacity,
-                child: Image.file(File('$assetsDir/$key'), fit: BoxFit.fill, gaplessPlayback: true),
+                child: Image(image: assetImage(File('$assetsDir/$key')), fit: BoxFit.fill, gaplessPlayback: true),
               ),
             ),
           ),
@@ -1295,12 +1296,11 @@ class _CroppedImage extends StatelessWidget {
     // panel needs more than a phone), in steps so zooming reuses the cache.
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final want = (item.width * dpr * 1.1 / 256).ceil() * 256;
-    final image = Image.file(
-      file,
+    final image = Image(
+      image: ResizeImage(assetImage(file), width: want.clamp(512, 2048)),
       width: item.width,
       height: fullH,
       fit: BoxFit.fill,
-      cacheWidth: want.clamp(512, 2048),
       gaplessPlayback: true,
       filterQuality: FilterQuality.medium,
       errorBuilder: (_, __, ___) => const ColoredBox(color: Color(0xFFF3F3F3)),

@@ -73,7 +73,15 @@ class LocalStore {
     return {};
   }
 
-  Future<void> savePrefs(Map<String, dynamic> prefs) => _atomicWrite(_prefsFile, jsonEncode(prefs));
+  Future<void> savePrefs(Map<String, dynamic> prefs) async {
+    final json = jsonEncode(prefs);
+    await _atomicWrite(_prefsFile, json);
+    onPrefs?.call(json);
+  }
+
+  /// Called after the preferences were saved (the website keeps them in the
+  /// browser then).
+  void Function(String json)? onPrefs;
 
   // ---- notebooks -------------------------------------------------------------
 
@@ -106,7 +114,8 @@ class LocalStore {
   }
 
   Future<Notebook?> loadNotebook(String id) async {
-    final f = File('${notebookDir(id).path}/notebook.json');
+    final f = notebookFile(id);
+    if (!await f.exists()) await onMissing?.call(id);
     if (!await f.exists()) return null;
     return Notebook.fromJson(jsonDecode(await f.readAsString()) as Map<String, dynamic>);
   }
@@ -146,6 +155,10 @@ class LocalStore {
   /// Called with a notebook's id after it was saved (the website sends it to
   /// Drive then).
   void Function(String id)? onSaved;
+
+  /// Called before loading a notebook that isn't here (the website gets it
+  /// from Drive then).
+  Future<void> Function(String id)? onMissing;
 
   Future<void> writeSynced(String id, Uint8List bytes) async {
     await notebookDir(id).create(recursive: true);

@@ -15,6 +15,7 @@ import '../services/launch_actions.dart';
 import '../study/answer_keys.dart';
 import '../sync/drive_api.dart' show DriveFile;
 import '../sync/drive_inbox.dart';
+import '../sync/drive_sync.dart' show DriveSync;
 import '../theme.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/designs.dart';
@@ -153,7 +154,9 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _reload();
-    AutoSync.kick(store, delay: const Duration(seconds: 20));
+    AutoSync.kick(store, delay: const Duration(seconds: 5));
+    AutoSync.watch(store);
+    DriveSync.received.addListener(_reload);
     if (AutoSync.active) Future<void>.delayed(const Duration(seconds: 2), _checkInbox);
     if (AutoSync.active) Future<void>.delayed(const Duration(seconds: 8), _indexAllHandwriting);
     _launches = LaunchActions.instance.stream.listen(_onLaunch);
@@ -164,7 +167,14 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) AutoSync.kick(store, delay: Duration.zero);
+    if (state == AppLifecycleState.paused) {
+      AutoSync.unwatch();
+      AutoSync.kick(store, delay: Duration.zero);
+    }
+    if (state == AppLifecycleState.resumed) {
+      AutoSync.watch(store);
+      AutoSync.kick(store, delay: const Duration(seconds: 1));
+    }
     if (state == AppLifecycleState.resumed && AutoSync.active) _checkInbox();
   }
 
@@ -300,6 +310,8 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    DriveSync.received.removeListener(_reload);
+    AutoSync.unwatch();
     _launches?.cancel();
     _search.dispose();
     super.dispose();

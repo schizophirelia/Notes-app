@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'asset_image.dart';
+
 import '../canvas/painters.dart';
 import '../models/models.dart';
 
@@ -43,9 +45,9 @@ class NotebookCover extends StatelessWidget {
                   fit: BoxFit.cover,
                   cacheWidth: 400,
                   errorBuilder: (_, __, ___) => ColoredBox(color: Color(design.coverColor)))
-              : Image.file(imageFile!,
+              : Image(
+                  image: ResizeImage(assetImage(imageFile!), width: 400),
                   fit: BoxFit.cover,
-                  cacheWidth: 400,
                   errorBuilder: (_, __, ___) => ColoredBox(color: Color(design.coverColor)))
         else
           CustomPaint(painter: _CoverPainter(Color(design.coverColor), design.coverPattern)),

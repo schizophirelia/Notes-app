@@ -55,7 +55,7 @@ class TwoWay {
     final merged = <String?>{knownMd5}..remove(null); // versions of the file already in [mine]
     var mine = await _prepare(_Job(base, local, null, device, kind));
     var changedHere = mine.changedHere;
-    var send = changed || remote == null || mine.changedHere;
+    var send = remote == null || mine.changedHere || (changed && !mine.sameAsBase);
 
     if (remote != null && (remote.md5 == null || remote.md5 != knownMd5 || mine.unsure)) {
       final theirs = await api.download(remote.id);
@@ -117,13 +117,16 @@ class _Job {
 }
 
 class _Out {
-  _Out(this.bytes, {required this.changedHere, required this.newToDrive, this.unsure = false});
+  _Out(this.bytes, {required this.changedHere, required this.newToDrive, this.unsure = false, this.sameAsBase = false});
   final Uint8List bytes;
   final bool changedHere, newToDrive;
 
   /// The local copy was synced before, but what it was synced with is gone,
   /// so Drive has to be read again even if it looks unchanged.
   final bool unsure;
+
+  /// Only opened and saved again, with nothing changed.
+  final bool sameAsBase;
 }
 
 // Big notebooks take a moment to read and write, so on the tablet this work
@@ -151,9 +154,10 @@ _Out _prepareNow(_Job j) {
   // before a sync finished, a restored backup): add back what it lacks.
   final stale = !includes(versionOf(local), versionOf(base));
   if (stale) mine = mergeDocuments(null, mine, base);
+  final asBase = sameDocument(mine, base);
   return identical(mine, local)
-      ? _Out(j.local, changedHere: false, newToDrive: false)
-      : _Out(_write(mine), changedHere: stale, newToDrive: false);
+      ? _Out(j.local, changedHere: false, newToDrive: false, sameAsBase: asBase)
+      : _Out(_write(mine), changedHere: stale, newToDrive: false, sameAsBase: asBase);
 }
 
 _Out _mergeNow(_Job j) {

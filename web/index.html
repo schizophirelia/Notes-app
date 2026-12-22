@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Your Notes notebooks, synced from the tablet through Google Drive.">
+  <meta name="description" content="Your Notes notebooks, in step with the tablet through Google Drive.">
   <meta name="robots" content="noindex">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Notes">
@@ -19,8 +19,54 @@
   </style>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script>
+    // Asks before closing the tab while something isn't in Drive yet.
+    window.notesPage = {
+      unsaved: false,
+      fileUrl: function (bytes, type) { return URL.createObjectURL(new Blob([bytes], { type: type })); },
+    };
+    window.addEventListener('beforeunload', function (e) {
+      if (window.notesPage.unsaved) { e.preventDefault(); e.returnValue = ''; }
+    });
+
+    // Edits that aren't in Drive yet, kept in this browser until they are.
+    window.notesDrafts = (function () {
+      let db;
+      function open() {
+        return db || (db = new Promise(function (resolve, reject) {
+          const r = indexedDB.open('notes-drafts', 1);
+          r.onupgradeneeded = function () { r.result.createObjectStore('drafts'); };
+          r.onsuccess = function () { resolve(r.result); };
+          r.onerror = function () { db = null; reject('' + r.error); };
+        }));
+      }
+      function run(mode, job) {
+        return open().then(function (d) {
+          return new Promise(function (resolve, reject) {
+            const t = d.transaction('drafts', mode);
+            const out = job(t.objectStore('drafts'));
+            t.oncomplete = function () { resolve(out && out.result); };
+            t.onabort = t.onerror = function () { reject('' + t.error); };
+          });
+        });
+      }
+      return {
+        put: function (key, bytes) { return run('readwrite', function (s) { s.put(bytes, key); }); },
+        remove: function (key) { return run('readwrite', function (s) { s.delete(key); }); },
+        all: function () {
+          return run('readonly', function (s) {
+            const out = { result: [] };
+            s.openCursor().onsuccess = function (e) {
+              const c = e.target.result;
+              if (c) { out.result.push([c.key, c.value]); c.continue(); }
+            };
+            return out;
+          });
+        },
+      };
+    })();
+
     // Google sign-in for the website. Only asks for drive.file: the site can
-    // read the files the Notes app made in your Drive, nothing else.
+    // reach the files the Notes app made in your Drive, nothing else.
     window.notesAuth = {
       scope: 'https://www.googleapis.com/auth/drive.file',
       cached: function () {
@@ -58,6 +104,12 @@
 <body>
   <div id="loading">Loading your notes…</div>
   <script>window.addEventListener('flutter-first-frame', function () { const l = document.getElementById('loading'); if (l) l.remove(); });</script>
+  <!-- PDF.js (Apache 2.0, see pdfjs/LICENSE) turns added PDFs into pages. -->
+  <script type="module">
+    import * as pdfjsLib from './pdfjs/pdf.min.mjs';
+    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs/pdf.worker.min.mjs', document.baseURI).href;
+    window.pdfjsLib = pdfjsLib;
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

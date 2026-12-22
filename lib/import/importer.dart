@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:google_mlkit_document_scanner/google_mlkit_document_scanner.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:pdfx/pdfx.dart';
@@ -23,10 +24,18 @@ class Importer {
   static Future<({String path, String title})?> pickPdfFile() async {
     final files = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ['pdf']);
     final f = files.isEmpty ? null : files.first;
-    if (f?.path == null) return null;
-    final title = f!.name.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
-    return (path: f.path!, title: title);
+    if (f == null) return null;
+    final title = f.name.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    if (!kIsWeb) return f.path == null ? null : (path: f.path!, title: title);
+    // A browser hands over the content, not a path.
+    final copy = File('/picked/${newId()}.pdf');
+    await copy.parent.create(recursive: true);
+    await copy.writeAsBytes(await f.readAsBytes());
+    return (path: copy.path, title: title);
   }
+
+  static Future<PdfDocument> _open(String path) async =>
+      kIsWeb ? PdfDocument.openData(await File(path).readAsBytes()) : PdfDocument.openFile(path);
 
   /// Stands in for the PDF renderer in tests (pdfx needs a real device).
   static Future<List<NotePage>> Function(Importer importer, String notebookId, String path)? testRenderer;
@@ -36,7 +45,7 @@ class Importer {
   Future<List<NotePage>> renderPdf(String notebookId, String path,
       {void Function(int done, int total)? onProgress}) async {
     if (testRenderer != null) return testRenderer!(this, notebookId, path);
-    final doc = await PdfDocument.openFile(path);
+    final doc = await _open(path);
     final pages = <NotePage>[];
     try {
       for (var i = 1; i <= doc.pagesCount; i++) {
@@ -66,7 +75,7 @@ class Importer {
   /// show) and returns their asset names, one per page.
   Future<List<String>> renderAnswers(String notebookId, String path) async {
     if (testAnswerRenderer != null) return testAnswerRenderer!(this, notebookId, path);
-    final doc = await PdfDocument.openFile(path);
+    final doc = await _open(path);
     final out = <String>[];
     try {
       for (var i = 1; i <= doc.pagesCount; i++) {

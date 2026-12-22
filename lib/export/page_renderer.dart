@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -7,26 +6,17 @@ import 'package:material_ui/material_ui.dart';
 
 import '../canvas/painters.dart';
 import '../models/models.dart';
+import '../widgets/asset_image.dart';
 
 /// Draws a page to an image without putting it on screen (for PDF export).
 class PageRenderer {
-  PageRenderer(this.assetsDir) : loader = null;
-
-  /// Renders with images fetched by [loader] (the website reads them from Drive).
-  PageRenderer.withLoader(Future<Uint8List?> Function(String file) this.loader) : assetsDir = '';
+  PageRenderer(this.assetsDir);
   final String assetsDir;
-  final Future<Uint8List?> Function(String file)? loader;
   final Map<String, ui.Image> _images = {};
 
   Future<ui.Image?> _image(String file) async {
     if (_images.containsKey(file)) return _images[file];
-    final Uint8List? bytes;
-    if (loader != null) {
-      bytes = await loader!(file);
-    } else {
-      final f = File('$assetsDir/$file');
-      bytes = await f.exists() ? await f.readAsBytes() : null;
-    }
+    final bytes = await assetBytes('$assetsDir/$file');
     if (bytes == null) return null;
     final codec = await ui.instantiateImageCodec(bytes);
     final img = (await codec.getNextFrame()).image;

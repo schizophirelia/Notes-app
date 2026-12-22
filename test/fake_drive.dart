@@ -37,6 +37,7 @@ class FakeDrive {
       'appProperties': f['appProperties'] ?? {},
       if (f['modifiedTime'] != null) 'modifiedTime': f['modifiedTime'],
       if (f['description'] != null) 'description': f['description'],
+      if (f['trashed'] == true) 'trashed': true,
       if (content != null) 'md5Checksum': md5.convert(content).toString(),
       if (revisions[id]?.isNotEmpty ?? false) 'headRevisionId': revisions[id]!.last.$1,
     };

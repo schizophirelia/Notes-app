@@ -22,6 +22,7 @@ import '../study/flashcards.dart';
 import '../study/study_timer.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
+import '../widgets/asset_image.dart' show onWebsite;
 import '../widgets/designs.dart';
 import '../widgets/tool_glyph.dart';
 import 'ai_sheets.dart';
@@ -608,12 +609,13 @@ class _NotebookScreenState extends State<NotebookScreen> {
                           onPressed: _study,
                           icon: Badge(isLabelVisible: due > 0, label: Text('$due'), child: Icon(AppIcons.study)),
                         ),
-                      IconButton(
-                          tooltip: 'Ask Claude',
-                          isSelected: _askOpen,
-                          onPressed: () => setState(() => _askOpen = !_askOpen),
-                          icon: Icon(AppIcons.claudeLine),
-                          selectedIcon: Icon(AppIcons.claude, color: const Color(NotebookAi.claudeInk))),
+                      if (!onWebsite)
+                        IconButton(
+                            tooltip: 'Ask Claude',
+                            isSelected: _askOpen,
+                            onPressed: () => setState(() => _askOpen = !_askOpen),
+                            icon: Icon(AppIcons.claudeLine),
+                            selectedIcon: Icon(AppIcons.claude, color: const Color(NotebookAi.claudeInk))),
                       _InsertMenu(onSelected: _insert),
                       _PageMenu(
                           c: c, onMore: _more, compact: compact, audioOpen: _audioOpen, due: due, cards: deck.length),
@@ -1151,13 +1153,13 @@ class _Toolbar extends StatelessWidget {
         action(AppIcons.cut, 'Cut', c.cutSelection),
         action(AppIcons.duplicate, 'Duplicate', c.duplicateSelection),
         action(AppIcons.delete, 'Delete selection', c.deleteSelection),
-        if (actions != null)
+        if (actions != null && !onWebsite)
           TextButton.icon(
             onPressed: actions!.toText,
             icon: Icon(AppIcons.typed, size: 18),
             label: const Text('To text'),
           ),
-        if (actions != null)
+        if (actions != null && !onWebsite)
           TextButton.icon(
             key: const ValueKey('calculate'),
             onPressed: actions!.calculate,
@@ -1180,13 +1182,15 @@ class _Toolbar extends StatelessWidget {
             _ => null,
           },
           itemBuilder: (_) => [
-            _menu('ai:explain', AppIcons.explain, 'Claude: explain this'),
-            _menu('ai:check', AppIcons.checkWork, 'Claude: check my work'),
-            _menu('ai:solve', AppIcons.solve, 'Claude: solve with steps'),
-            _menu('ai:math', AppIcons.solve, 'Claude: handwriting to typed maths'),
-            _menu('ai:neat', AppIcons.neaten, 'Claude: rewrite in neat script'),
-            const PopupMenuDivider(),
-            _menu('look', AppIcons.translate, 'Translate or look up'),
+            if (!onWebsite) ...[
+              _menu('ai:explain', AppIcons.explain, 'Claude: explain this'),
+              _menu('ai:check', AppIcons.checkWork, 'Claude: check my work'),
+              _menu('ai:solve', AppIcons.solve, 'Claude: solve with steps'),
+              _menu('ai:math', AppIcons.solve, 'Claude: handwriting to typed maths'),
+              _menu('ai:neat', AppIcons.neaten, 'Claude: rewrite in neat script'),
+              const PopupMenuDivider(),
+              _menu('look', AppIcons.translate, 'Translate or look up'),
+            ],
             _menu('snip', AppIcons.snip, 'Snip as picture'),
             _menu('move', AppIcons.moveTo, 'Move to page…'),
             if (onLink != null) _menu('link', AppIcons.link, 'Link to a page…'),
@@ -1545,17 +1549,21 @@ class _InsertMenu extends StatelessWidget {
             child: ListTile(leading: Icon(AppIcons.layout), title: const Text('New page with layout…'))),
         const PopupMenuDivider(),
         PopupMenuItem(value: 'pdf', child: ListTile(leading: Icon(AppIcons.pdf), title: const Text('PDF pages'))),
-        PopupMenuItem(
-            value: 'camera',
-            child: ListTile(leading: Icon(AppIcons.camera), title: const Text('Photo of a worksheet'))),
-        PopupMenuItem(
-            value: 'scan',
-            child: ListTile(leading: Icon(AppIcons.scan), title: const Text('Scan document (crops and straightens)'))),
+        if (!onWebsite)
+          PopupMenuItem(
+              value: 'camera',
+              child: ListTile(leading: Icon(AppIcons.camera), title: const Text('Photo of a worksheet'))),
+        if (!onWebsite)
+          PopupMenuItem(
+              value: 'scan',
+              child:
+                  ListTile(leading: Icon(AppIcons.scan), title: const Text('Scan document (crops and straightens)'))),
         PopupMenuItem(
             value: 'gallery', child: ListTile(leading: Icon(AppIcons.photo), title: const Text('Page from a picture'))),
-        PopupMenuItem(
-            value: 'template',
-            child: ListTile(leading: Icon(AppIcons.template), title: const Text('Page from my templates…'))),
+        if (!onWebsite)
+          PopupMenuItem(
+              value: 'template',
+              child: ListTile(leading: Icon(AppIcons.template), title: const Text('Page from my templates…'))),
         PopupMenuItem(
             value: 'space',
             child: ListTile(
@@ -1637,13 +1645,15 @@ class _PageMenu extends StatelessWidget {
         _item('Study flashcards', AppIcons.study, () => onMore('study'),
             trailing: due > 0 ? Badge(label: Text('$due due')) : (cards > 0 ? Text('$cards') : null)),
         _item('Study timer', AppIcons.timer, () => onMore('timer')),
-        _item(audioOpen ? 'Hide audio' : 'Record audio', AppIcons.mic, () => onMore('audio')),
-        _item('Turn this page\'s handwriting into text', AppIcons.typed, () => onMore('pageText')),
+        if (!onWebsite || c.notebook.recordings.isNotEmpty)
+          _item(audioOpen ? 'Hide audio' : (onWebsite ? 'Recordings' : 'Record audio'), AppIcons.mic,
+              () => onMore('audio')),
+        if (!onWebsite) _item('Turn this page\'s handwriting into text', AppIcons.typed, () => onMore('pageText')),
         _item('Answer keys…', AppIcons.answerKey, () => onMore('answers'),
             trailing: c.notebook.answerKeys.isEmpty ? null : Text('${c.notebook.answerKeys.length}')),
         if (!compact) _item('Focus: hide the top and bottom bars', AppIcons.focus, () => onMore('focus')),
         _item('Export or share PDF…', AppIcons.share, () => onMore('export')),
-        _item('Version history…', AppIcons.history, () => onMore('history')),
+        if (!onWebsite) _item('Version history…', AppIcons.history, () => onMore('history')),
         _item('Cover and paper…', AppIcons.design, () => onMore('design')),
         if (!compact) _item('Open another notebook side by side…', AppIcons.split, () => onMore('split')),
         const Divider(height: 12),

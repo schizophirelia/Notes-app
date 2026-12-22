@@ -43,7 +43,8 @@ class DriveError implements PlainError {
 }
 
 class DriveFile {
-  DriveFile(this.id, this.name, this.props, this.modified, {this.size, this.description = '', this.md5, this.head});
+  DriveFile(this.id, this.name, this.props, this.modified,
+      {this.size, this.description = '', this.md5, this.head, this.trashed = false});
   final String id;
   final String name;
   final Map<String, String> props;
@@ -57,6 +58,9 @@ class DriveFile {
   /// Fingerprint of the content, and the id of the saved version it is.
   final String? md5, head;
 
+  /// In Drive's trash (only known when looked up by id; lists leave them out).
+  final bool trashed;
+
   String? get key => props['key'];
 
   factory DriveFile.fromJson(Map<String, dynamic> j) => DriveFile(
@@ -68,6 +72,7 @@ class DriveFile {
         description: (j['description'] as String?) ?? '',
         md5: j['md5Checksum'] as String?,
         head: j['headRevisionId'] as String?,
+        trashed: j['trashed'] == true,
       );
 }
 
@@ -94,7 +99,7 @@ class DriveApi {
 
   static const _api = 'https://www.googleapis.com/drive/v3';
   static const _upload = 'https://www.googleapis.com/upload/drive/v3';
-  static const _fields = 'id,name,appProperties,modifiedTime,size,description,md5Checksum,headRevisionId';
+  static const _fields = 'id,name,appProperties,modifiedTime,size,description,md5Checksum,headRevisionId,trashed';
 
   Future<http.Response> _send(String method, Uri url, {Map<String, String>? headers, Object? body}) async {
     for (var attempt = 0; attempt < 2; attempt++) {
