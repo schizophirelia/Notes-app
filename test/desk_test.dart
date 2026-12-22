@@ -145,8 +145,15 @@ void main() {
     final moved = item('One').pos - from;
     expect(moved.dx, closeTo(60 / c.scale, 0.5));
     expect(moved.dy, closeTo(90 / c.scale, 0.5));
-    final saved = DeskLayout.fromJson(await tester.runAsync<Map<String, dynamic>?>(() => store.loadDesk()));
-    expect((saved.items.firstWhere((i) => i.id == 'One').pos - item('One').pos).distance, lessThan(0.2));
+    // On the disk, that is: a slow one can take a moment.
+    var off = double.infinity;
+    for (var i = 0; i < 400 && off > 0.2; i++) {
+      await real(tester, 1);
+      final saved =
+          DeskLayout.fromJson(await tester.runAsync<Map<String, dynamic>?>(LocalStore.at(store.base).loadDesk));
+      off = ((saved.items.where((i) => i.id == 'One').firstOrNull?.pos ?? Offset.infinite) - item('One').pos).distance;
+    }
+    expect(off, lessThan(0.2));
 
     // The pen drags it straight away.
     final penFrom = item('Two').pos;
@@ -235,6 +242,15 @@ void main() {
     final again = await openDesk(tester, store);
     expect((again.centre - centre).distance, lessThan(0.5));
     expect(again.scale, closeTo(scale, 0.001));
+  });
+
+  test('coming back to the desk before it is on the disk finds the newest', () async {
+    final store = tempStore();
+    await store.saveDesk({'v': 1});
+    final saving = store.saveDesk({'v': 2});
+    expect(await store.loadDesk(), {'v': 2});
+    await saving;
+    expect(await LocalStore.at(store.base).loadDesk(), {'v': 2});
   });
 
   testWidgets('up close a notebook shows its first page, unless it is locked', (tester) async {

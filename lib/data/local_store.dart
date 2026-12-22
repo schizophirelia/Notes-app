@@ -83,9 +83,15 @@ class LocalStore {
   File get _deskFile => File('${base.path}/desk.json');
 
   /// Where the notebooks lie on the desk, or null when it was never opened.
-  Future<Map<String, dynamic>?> loadDesk() => _read(_deskFile, (text) => jsonDecode(text) as Map<String, dynamic>);
+  Future<Map<String, dynamic>?> loadDesk() async => _desk != null
+      ? jsonDecode(_desk!) as Map<String, dynamic>
+      : await _read(_deskFile, (text) => jsonDecode(text) as Map<String, dynamic>);
 
-  Future<void> saveDesk(Map<String, dynamic> desk) => _replace(_deskFile, [jsonEncode(desk)], keepOld: true);
+  /// The desk as last saved here: coming straight back to it must not find
+  /// the version before, while the newest is still on its way to the disk.
+  String? _desk;
+
+  Future<void> saveDesk(Map<String, dynamic> desk) => _replace(_deskFile, [_desk = jsonEncode(desk)], keepOld: true);
 
   // ---- small UI preferences (toolbar position etc.) ----------------------------
 
