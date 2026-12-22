@@ -38,11 +38,14 @@ void main() {
     print('INK available: ${NativeInk.instance.available}');
     expect(NativeInk.instance.available, isTrue);
     c.setColor(0xFFE53935); // red, easy to find in the screenshots
+    c.setWidth(6);
     await wait(t, 300);
 
     final dpr = t.view.devicePixelRatio;
     final mid = t.getCenter(find.byType(NotebookScreen));
-    Offset px(double dx, double dy) => (mid + Offset(dx, dy)) * dpr;
+    // Above the middle, where a system pop-up on the emulator can't hide it.
+    final size = t.getSize(find.byType(NotebookScreen));
+    Offset px(double dx, double dy) => (mid + Offset(dx, dy - size.height * 0.22)) * dpr;
     var p = px(-200, 0);
     await NativeInk.instance.testEvent(0, p.dx, p.dy);
     for (var i = 1; i <= 40; i++) {

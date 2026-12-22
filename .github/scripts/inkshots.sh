@@ -1,6 +1,8 @@
 #!/bin/bash
 # Runs integration_test/fast_ink_test.dart on the emulator and takes a
 # screenshot whenever the test prints INKSHOT_<name> (mid-stroke, after).
+# No "isn't responding" pop-ups from the slow emulator over the screenshots.
+adb shell settings put global hide_error_dialogs 1 || true
 flutter test integration_test/fast_ink_test.dart -d emulator-5554 --reporter expanded > ink.txt 2>&1 &
 pid=$!
 taken=""
