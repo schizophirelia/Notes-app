@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../data/local_store.dart';
+import '../hand/handwriting.dart';
 import '../models/models.dart';
 import '../models/page_ops.dart';
 import '../sync/merge.dart';
@@ -101,6 +102,7 @@ class NotebookController extends ChangeNotifier {
     _open.putIfAbsent(notebook.id, () => []).add(this);
     openNotebooks.add(notebook.id);
     live[notebook.id] = this;
+    handwriting.addListener(notifyListeners);
   }
 
   /// Every controller per notebook, oldest first: following links can open
@@ -536,6 +538,7 @@ class NotebookController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    handwriting.removeListener(notifyListeners);
     if (liveIsNative) NativeInk.instance.drop();
     _saveTimer?.cancel();
     _uiTimer?.cancel();
@@ -1599,8 +1602,12 @@ class NotebookController extends ChangeNotifier {
       editingTextId = existing.id;
     } else {
       checkpoint();
-      final t =
-          TextBlock(x: p.dx, y: p.dy - 14, width: (page.width - p.dx - 40).clamp(160, 700).toDouble(), color: penColor);
+      final t = TextBlock(
+          x: p.dx,
+          y: p.dy - 14,
+          width: (page.width - p.dx - 40).clamp(160, 700).toDouble(),
+          color: penColor,
+          hand: handwriting.forTyped);
       page.texts.add(t);
       editingTextId = t.id;
       changed();
@@ -1621,12 +1628,22 @@ class NotebookController extends ChangeNotifier {
 
   bool get canFormatText => _formatTargets.isNotEmpty;
 
-  /// Size, bold, bullet points and rotation for text boxes.
-  void formatText({double? sizeBy, bool toggleBold = false, bool toggleBullets = false, double? rotateBy}) {
+  /// Whether the text boxes the format buttons act on are in handwriting.
+  bool get textInHand => _formatTargets.firstOrNull?.hand ?? false;
+
+  /// Size, bold, handwriting, bullet points and rotation for text boxes.
+  void formatText(
+      {double? sizeBy,
+      bool toggleBold = false,
+      bool toggleBullets = false,
+      bool toggleHand = false,
+      double? rotateBy}) {
     final targets = _formatTargets;
     if (targets.isEmpty) return;
     if (editingTextId == null) checkpoint();
+    final hand = toggleHand ? !textInHand : null;
     for (final t in targets) {
+      if (hand != null) t.hand = hand;
       if (sizeBy != null) t.fontSize = (t.fontSize + sizeBy).clamp(8.0, 96.0);
       if (toggleBold) t.bold = !t.bold;
       if (rotateBy != null) {

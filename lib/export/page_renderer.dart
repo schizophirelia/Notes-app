@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import '../canvas/painters.dart';
+import '../hand/handwriting.dart';
 import '../models/models.dart';
 import '../widgets/asset_image.dart';
 
@@ -54,15 +55,14 @@ class PageRenderer {
       _paintSticker(canvas, s);
     }
     for (final t in page.texts) {
+      final style = TextStyle(
+          fontSize: t.fontSize,
+          color: Color(inkOn(page.paperColor, t.color)),
+          height: 1.35,
+          fontFamily: 'Roboto',
+          fontWeight: t.bold ? FontWeight.w700 : FontWeight.w400);
       final tp = TextPainter(
-        text: TextSpan(
-            text: t.text,
-            style: TextStyle(
-                fontSize: t.fontSize,
-                color: Color(inkOn(page.paperColor, t.color)),
-                height: 1.35,
-                fontFamily: 'Roboto',
-                fontWeight: t.bold ? FontWeight.w700 : FontWeight.w400)),
+        text: TextSpan(text: t.text, style: t.hand ? handwriting.style(style, fallback: 'Roboto') : style),
         textDirection: TextDirection.ltr,
       )..layout(maxWidth: t.width - 8);
       canvas.save();

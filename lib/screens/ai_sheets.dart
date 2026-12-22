@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../ai/claude.dart';
 import '../ai/notebook_ai.dart';
 import '../data/local_store.dart';
+import '../hand/handwriting.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
 
@@ -198,7 +199,10 @@ Future<void> showAnswerSheet(BuildContext context,
             const SizedBox(height: 12),
             Flexible(
               child: SingleChildScrollView(
-                child: SelectableText(text, style: const TextStyle(fontSize: 16, height: 1.5)),
+                child: SelectableText(text,
+                    style: handwriting.forClaude
+                        ? handwriting.style(const TextStyle(fontSize: 20, height: 1.4))
+                        : const TextStyle(fontSize: 16, height: 1.5)),
               ),
             ),
             const SizedBox(height: 16),

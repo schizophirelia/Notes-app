@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import '../canvas/notebook_controller.dart';
 import '../data/local_store.dart';
 import '../errors.dart';
+import '../hand/hand_doc.dart';
+import '../hand/handwriting.dart';
 import '../models/models.dart';
 import '../sync/drive_api.dart';
 import '../sync/drive_sync.dart' show DriveSync, kLibraryVersion;
@@ -100,6 +102,7 @@ class WebNotes extends ChangeNotifier {
     if (lib == null) return false;
     await _takeLibrary(await api.download(lib.id), lib);
     await _restoreDrafts();
+    unawaited(_takeHandwriting());
     // Made on the website, but the list never got sent.
     for (final e in files.entries.toList()) {
       if (!e.key.startsWith('nb:') || notebooks.any((m) => 'nb:${m.id}' == e.key)) continue;
@@ -108,6 +111,22 @@ class WebNotes extends ChangeNotifier {
     }
     notifyListeners();
     return true;
+  }
+
+  /// The handwriting font made on the tablet. Text shows in the normal font
+  /// until it is here, and if it can't be read.
+  Future<void> _takeHandwriting() async {
+    const key = 'handwriting';
+    final f = files[key];
+    if (f == null || f.md5 == _known[key]) return;
+    try {
+      final j = jsonDecode(utf8.decode(await api.download(f.id))) as Json;
+      if (_disposed) return;
+      await handwriting.use(HandDoc.fromJson(j));
+      _known[key] = f.md5;
+    } catch (_) {
+      // The next check tries again.
+    }
   }
 
   static Map<String, DriveFile> _byKey(List<DriveFile> list) => {
@@ -584,6 +603,7 @@ class WebNotes extends ChangeNotifier {
           final f = now['nb:$id'];
           if (f != null && f.md5 != _known['nb:$id'] && canEdit) await _sendNotebook(id);
         }
+        await _takeHandwriting();
         final lib = now['library'];
         if (lib != null && lib.md5 != _known['library']) {
           if (listEquals(_libraryBytes(), _libraryAsSent)) {

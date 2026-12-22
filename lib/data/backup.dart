@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 
+import '../hand/handwriting.dart';
 import 'local_store.dart';
 
 /// Backups: everything (notebooks, pictures, folders, settings, templates)
@@ -14,6 +15,7 @@ class Backup {
   final LocalStore store;
 
   static const _marker = 'notes-backup.json';
+  static const _hand = 'handwriting.json';
 
   /// Zips the whole library.
   Future<Uint8List> create() async {
@@ -33,7 +35,11 @@ class Backup {
   static bool _included(String rel) =>
       !rel.endsWith('.tmp') &&
       !rel.endsWith('.bak') &&
-      (rel.startsWith('notebooks/') || rel.startsWith('templates/') || rel == 'folders.json' || rel == 'prefs.json');
+      (rel.startsWith('notebooks/') ||
+          rel.startsWith('templates/') ||
+          rel == 'folders.json' ||
+          rel == 'prefs.json' ||
+          rel == _hand);
 
   /// Restores a backup. Notebooks in the backup replace the same notebook on
   /// this device; everything else here is kept. Returns how many notebooks
@@ -57,9 +63,11 @@ class Backup {
         continue;
       }
       if (rel == 'prefs.json' && await out.exists()) continue; // keep this device's settings
+      if (rel == _hand && (await store.loadHandwriting())?.glyphs.isNotEmpty == true) continue; // likewise
       await out.writeAsBytes(f.content);
     }
     store.forgetPrefs();
+    await handwriting.load(store);
     return notebooks.length;
   }
 

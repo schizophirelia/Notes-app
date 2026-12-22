@@ -35,7 +35,12 @@ import 'package:study_app/sync/drive_sync.dart';
 import 'package:study_app/sync/drive_inbox.dart';
 import 'package:study_app/screens/inbox_sheet.dart';
 
+import 'package:study_app/hand/hand_doc.dart';
+import 'package:study_app/hand/handwriting.dart';
+import 'package:study_app/screens/hand_screen.dart';
+
 import '../test/fake_drive.dart';
+import '../test/hand_fixture.dart';
 
 const fontDir = '/home/user/flutter/bin/cache/artifacts/material_fonts';
 
@@ -919,6 +924,55 @@ void main() {
     await decodeImages(tester);
     await settle(tester);
     await expectLater(find.byType(LibraryScreen), matchesGoldenFile('out/38_library_streak.png'));
+  });
+
+  testWidgets('hand', (tester) async {
+    await phone(tester, const Size(1600, 1000));
+    addTearDown(() => handwriting.use(HandDoc()));
+    final half = writtenHand();
+    for (final ch in 'wxyz'.split('')) {
+      half.glyphs.remove(ch);
+    }
+    await tester.runAsync(() => handwriting.use(half));
+    await tester
+        .pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: theme(), home: HandScreen(store: store)));
+    await settle(tester);
+    await expectLater(find.byType(HandScreen), matchesGoldenFile('out/39_my_handwriting.png'));
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() => handwriting.use(writtenHand()));
+    final nb = Notebook(title: 'Physics');
+    nb.pages.first.texts.addAll([
+      TextBlock(x: 90, y: 96, width: 820, fontSize: 34, bold: true, hand: true, text: 'Springs on a slope'),
+      TextBlock(
+          x: 90,
+          y: 170,
+          width: 820,
+          fontSize: 24,
+          hand: true,
+          text: 'A block of mass 2 kg slides down a 30° slope and stops against a spring.\n'
+              '• energy at the top = energy in the spring'),
+      TextBlock(
+          x: 90,
+          y: 330,
+          width: 700,
+          fontSize: 24,
+          color: NotebookAi.claudeInk,
+          hand: true,
+          text: '1. mgh = ½kx²\n2. x = √(2mgh / k) ≈ 0.31 m\n3. Check: the units work out to metres.'),
+      TextBlock(x: 90, y: 500, width: 700, fontSize: 24, text: 'The same size in the normal font.'),
+    ]);
+    await tester.runAsync(() => store.save(nb));
+    await tester.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false, theme: theme(), home: NotebookScreen(notebook: nb, store: store)));
+    await settle(tester);
+    final c = (tester.state(find.byType(NotebookScreen)) as dynamic).c as NotebookController;
+    c
+      ..setTool(Tool.text)
+      ..tapText(const Offset(120, 520));
+    await settle(tester);
+    await expectLater(find.byType(NotebookScreen), matchesGoldenFile('out/40_text_in_handwriting.png'));
+    await tester.pumpWidget(const SizedBox());
+    await settle(tester);
   });
 }
 

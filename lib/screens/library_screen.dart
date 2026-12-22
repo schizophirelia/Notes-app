@@ -22,6 +22,7 @@ import '../widgets/designs.dart';
 import 'ai_sheets.dart';
 import 'backup_sheet.dart';
 import 'design_sheet.dart';
+import 'hand_screen.dart';
 import 'inbox_sheet.dart';
 import 'lock.dart';
 import 'notebook_screen.dart';
@@ -804,6 +805,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       onBackup: _backupSheet,
       onClaude: () => showClaudeSettings(context, store),
       onSync: () => showSyncSettings(context, store),
+      onHandwriting: () => openHandScreen(context, store),
       onClaudePdfs: _showClaudePdfs,
       onStats: _openStats,
       streak: _stats?.streak ?? 0,
@@ -1276,6 +1278,7 @@ class _Sidebar extends StatelessWidget {
     required this.onBackup,
     required this.onClaude,
     required this.onSync,
+    required this.onHandwriting,
     required this.onClaudePdfs,
     required this.onStats,
     required this.onThemeMode,
@@ -1288,6 +1291,7 @@ class _Sidebar extends StatelessWidget {
   final VoidCallback onBackup;
   final VoidCallback onClaude;
   final VoidCallback onSync;
+  final VoidCallback onHandwriting;
   final VoidCallback onClaudePdfs;
   final VoidCallback onStats;
   final int streak;
@@ -1459,6 +1463,7 @@ class _Sidebar extends StatelessWidget {
                   )),
       ),
       service(AppIcons.claude, 'Claude', onClaude, color: const Color(0xFF5B4FCF)),
+      service(AppIcons.logo, 'My handwriting', onHandwriting),
       service(AppIcons.cloudSync, 'Website & Drive sync', onSync),
       service(AppIcons.backup, 'Backup & restore', onBackup),
       service(AppIcons.download, 'Updates', appRepo.isEmpty ? null : openUpdates,

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui';
 
 import '../canvas/notebook_controller.dart';
+import '../hand/handwriting.dart';
 import '../models/models.dart';
 import '../study/flashcards.dart' show flashcardCells;
 import 'claude.dart';
@@ -95,14 +96,22 @@ class NotebookAi {
     final a = _selectionArea ?? Rect.fromLTWH(60, _contentBottom(c.page) + 20, 0, 0);
     final room = c.page.width - a.right - 30;
     final t = room > 260
-        ? TextBlock(x: a.right + 16, y: a.top, width: room - 10, text: text, fontSize: fontSize, color: claudeInk)
+        ? TextBlock(
+            x: a.right + 16,
+            y: a.top,
+            width: room - 10,
+            text: text,
+            fontSize: fontSize,
+            color: claudeInk,
+            hand: handwriting.forClaude)
         : TextBlock(
             x: math.max(40, a.left),
             y: a.bottom + 12,
             width: math.min(c.page.width - 80, 700),
             text: text,
             fontSize: fontSize,
-            color: claudeInk);
+            color: claudeInk,
+            hand: handwriting.forClaude);
     c.checkpoint();
     c.page.texts.add(t);
     if (t.y + t.estHeight > c.page.height - 20) c.page.height = t.y + t.estHeight + 80;
@@ -244,14 +253,16 @@ class NotebookAi {
               y: cell.top + 40,
               width: cell.width - 36,
               text: q,
-              fontSize: _fit(q, cell.width, half - 48)))
+              fontSize: _fit(q, cell.width, half - 48),
+              hand: handwriting.forClaude))
           ..add(TextBlock(
               x: cell.left + 18,
               y: cell.top + half + 38,
               width: cell.width - 36,
               text: a,
               fontSize: _fit(a, cell.width, half - 48),
-              color: claudeInk));
+              color: claudeInk,
+              hand: handwriting.forClaude));
       }
       pages.add(p);
     }
@@ -260,7 +271,7 @@ class NotebookAi {
 
   static double _fit(String text, double w, double h) {
     for (var size = 22.0; size > 11; size -= 1) {
-      final perLine = (w - 36) / (size * 0.52);
+      final perLine = (w - 36) / (size * (handwriting.forClaude ? TextBlock.handCharWidth * 1.04 : 0.52));
       final lines = text.split('\n').fold<int>(0, (n, l) => n + math.max(1, (l.length / perLine).ceil()));
       if (lines * size * 1.35 < h - 28) return size;
     }
@@ -289,9 +300,10 @@ class NotebookAi {
     var y = 90.0;
     final w = p.width - 160;
     for (final (n, (q, a)) in qs.indexed) {
-      final qt = TextBlock(x: 80, y: y, width: w, text: '${n + 1}. $q', fontSize: 20);
+      final qt = TextBlock(x: 80, y: y, width: w, text: '${n + 1}. $q', fontSize: 20, hand: handwriting.forClaude);
       y += qt.estHeight + 14;
-      final at = TextBlock(x: 110, y: y, width: w - 30, text: a, fontSize: 18, color: claudeInk);
+      final at =
+          TextBlock(x: 110, y: y, width: w - 30, text: a, fontSize: 18, color: claudeInk, hand: handwriting.forClaude);
       p.texts.addAll([qt, at]);
       p.tapes.add(Tape(rect: Rect.fromLTWH(100, y - 6, w - 10, at.estHeight + 12)));
       y += at.estHeight + 60;
@@ -518,7 +530,14 @@ class NotebookAi {
         if (text.isEmpty) return 'Nothing to add.';
         final y = _contentBottom(c.page) + 24;
         c.checkpoint();
-        final t = TextBlock(x: 80, y: y, width: c.page.width - 160, text: text, fontSize: 20, color: claudeInk);
+        final t = TextBlock(
+            x: 80,
+            y: y,
+            width: c.page.width - 160,
+            text: text,
+            fontSize: 20,
+            color: claudeInk,
+            hand: handwriting.forClaude);
         c.page.texts.add(t);
         if (y + t.estHeight > c.page.height - 20) c.page.height = y + t.estHeight + 80;
         c.changed();

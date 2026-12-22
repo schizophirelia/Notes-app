@@ -17,6 +17,7 @@ import '../canvas/notebook_controller.dart';
 import '../canvas/page_canvas.dart';
 import '../data/local_store.dart';
 import '../export/page_renderer.dart';
+import '../hand/handwriting.dart';
 import '../import/importer.dart';
 import '../models/models.dart';
 import '../search/handwriting.dart';
@@ -31,6 +32,7 @@ import 'ai_sheets.dart';
 import 'audio_bar.dart';
 import 'calc_sheet.dart';
 import 'design_sheet.dart';
+import 'hand_screen.dart';
 import 'notebook_dialogs.dart';
 import 'page_sidebar.dart';
 import 'split_screen.dart';
@@ -1237,6 +1239,19 @@ class _Toolbar extends StatelessWidget {
             visualDensity: VisualDensity.compact,
             onPressed: () => c.formatText(toggleBold: true),
             icon: Icon(AppIcons.bold, size: 20)),
+        if (handwriting.ready || !onWebsite)
+          IconButton(
+              tooltip: 'My handwriting',
+              isSelected: handwriting.ready && c.textInHand,
+              visualDensity: VisualDensity.compact,
+              onPressed: () async {
+                if (!handwriting.ready) {
+                  await openHandScreen(context, c.store);
+                  if (!handwriting.ready || !c.canFormatText || c.textInHand) return;
+                }
+                c.formatText(toggleHand: true);
+              },
+              icon: Icon(AppIcons.logo, size: 20)),
         IconButton(
             tooltip: 'Bullet points',
             isSelected: (c.editingText?.bullets ?? false),

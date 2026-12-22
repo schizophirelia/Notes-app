@@ -10,8 +10,11 @@ import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:study_app/canvas/notebook_controller.dart';
 import 'package:study_app/data/local_store.dart';
+import 'package:study_app/hand/hand_doc.dart';
+import 'package:study_app/hand/handwriting.dart';
 import 'package:study_app/main.dart';
 import 'package:study_app/models/models.dart';
+import 'package:study_app/screens/hand_screen.dart';
 import 'package:study_app/screens/notebook_screen.dart';
 import 'package:study_app/screens/stats_screen.dart';
 import 'package:study_app/screens/sync_sheet.dart' show AutoSync;
@@ -142,6 +145,46 @@ void main() {
 
     final saved = await store.loadNotebook(nb.id);
     expect(saved?.pages.first.strokes.length, 2);
+  });
+
+  testWidgets('letters written with the pen become a font', (t) async {
+    AutoSync.active = false;
+    final store = await LocalStore.open();
+    await store.saveHandwriting(HandDoc());
+    await handwriting.load(store);
+    await t.pumpWidget(StudyApp(store: store));
+    await settle(t, 20);
+    if (find.text('My handwriting').evaluate().isEmpty) {
+      await t.tap(find.byTooltip('Open navigation menu'));
+      await settle(t, 8);
+    }
+    await t.ensureVisible(find.text('My handwriting'));
+    await t.tap(find.text('My handwriting'));
+    await settle(t, 10);
+    expect(find.byType(HandScreen), findsOneWidget);
+    for (final ch in ['a', 'b', 'c']) {
+      final box = t.getRect(find.bySemanticsLabel('Write $ch here'));
+      await scribble(t, box.center - const Offset(25, 20), dx: 5, dy: 4);
+    }
+    expect(find.text('Small letters  3/26'), findsOneWidget);
+    await t.tap(find.text('Done'));
+    await settle(t, 20);
+    expect(handwriting.ready, isTrue);
+    expect((await store.loadHandwriting())!.glyphs.keys, ['a', 'b', 'c']);
+
+    // The tablet's own text engine uses it: the widths are the letters' own.
+    final tp = TextPainter(
+        text: TextSpan(text: 'abcabc', style: handwriting.style(const TextStyle(fontSize: 100))),
+        textDirection: TextDirection.ltr)
+      ..layout();
+    final want = ['a', 'b', 'c'].fold(0.0, (w, ch) => w + handwriting.doc.shape(ch)!.advance * 200);
+    // ignore: avoid_print
+    print('HANDFONT: ${tp.width} wide, expected $want');
+    expect(tp.width, closeTo(want, 3));
+    await store.saveHandwriting(HandDoc());
+    await handwriting.load(store);
+    await t.pumpWidget(const SizedBox());
+    await settle(t, 3);
   });
 
   testWidgets('a lecture is recorded, and tapping a word plays from when it was written', (t) async {

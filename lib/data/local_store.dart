@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path_provider/path_provider.dart';
 
+import '../hand/hand_doc.dart';
 import '../models/models.dart';
 
 // Everything lives on the device:
@@ -14,6 +15,7 @@ import '../models/models.dart';
 //   notebooks/<id>/meta.json       small summary for the library
 //   notebooks/<id>/assets/         imported PDF pages and pictures
 //   folders.json                   the folder tree
+//   handwriting.json               the letters of your handwriting font
 //   *.bak                          the version before the last save, read when
 //                                  the current file is missing or damaged
 class LocalStore {
@@ -46,6 +48,7 @@ class LocalStore {
   File syncedFile(String id) => File('${notebookDir(id).path}/synced.json');
   File get syncedLibraryFile => File('${base.path}/library_synced.json');
   File assetFile(String notebookId, String name) => File('${assetsDir(notebookId).path}/$name');
+  File get _handwritingFile => File('${base.path}/handwriting.json');
   File get _foldersFile => File('${base.path}/folders.json');
 
   // ---- folders -------------------------------------------------------------
@@ -66,6 +69,13 @@ class LocalStore {
         jsonEncode([for (final f in folders) f.toJson()])
       ],
       keepOld: true);
+
+  // ---- handwriting -------------------------------------------------------------
+
+  Future<HandDoc?> loadHandwriting() =>
+      _read(_handwritingFile, (text) => HandDoc.fromJson(jsonDecode(text) as Map<String, dynamic>));
+
+  Future<void> saveHandwriting(HandDoc doc) => _replace(_handwritingFile, [jsonEncode(doc.toJson())], keepOld: true);
 
   // ---- small UI preferences (toolbar position etc.) ----------------------------
 

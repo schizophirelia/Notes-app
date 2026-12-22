@@ -160,6 +160,9 @@ class TextBlock {
   int color;
   bool bold;
 
+  /// Shown in the person's own handwriting (see lib/hand/).
+  bool hand;
+
   /// Turned by this many degrees around its centre.
   double rotation;
 
@@ -176,6 +179,7 @@ class TextBlock {
     this.fontSize = 22,
     this.color = 0xFF111111,
     this.bold = false,
+    this.hand = false,
     this.rotation = 0,
     List<AudioSpan>? audio,
   })  : id = id ?? newId(),
@@ -241,9 +245,12 @@ class TextBlock {
   static const bullet = '• ';
   bool get bullets => text.isNotEmpty && text.split('\n').every((l) => l.isEmpty || l.startsWith(bullet));
 
+  /// How wide small letters are on average in the handwriting font, in ems.
+  static double handCharWidth = 0.5;
+
   /// Rough height estimate used for layout decisions.
   double get estHeight {
-    final charsPerLine = (width / (fontSize * 0.5)).clamp(1, 10000);
+    final charsPerLine = (width / (fontSize * (hand ? handCharWidth : 0.5))).clamp(1, 10000);
     var lines = 0;
     for (final l in text.split('\n')) {
       lines += (l.length / charsPerLine).ceil().clamp(1, 100000);
@@ -262,6 +269,7 @@ class TextBlock {
         'fontSize': fontSize,
         'color': color,
         if (bold) 'bold': true,
+        if (hand) 'hand': true,
         if (rotation != 0) 'rotation': rotation,
         if (audio.isNotEmpty) 'audio': [for (final a in audio) a.toJson()],
       };
@@ -275,6 +283,7 @@ class TextBlock {
         fontSize: (j['fontSize'] as num).toDouble(),
         color: j['color'] as int? ?? 0xFF111111,
         bold: j['bold'] as bool? ?? false,
+        hand: j['hand'] as bool? ?? false,
         rotation: (j['rotation'] as num?)?.toDouble() ?? 0,
         audio: [
           for (final a in j['audio'] as List? ?? const [])

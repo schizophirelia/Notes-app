@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
+import '../hand/handwriting.dart';
 import '../models/models.dart';
 import 'native_ink.dart';
 import 'notebook_controller.dart';
@@ -1421,8 +1422,14 @@ class _CroppedImage extends StatelessWidget {
   }
 }
 
-TextStyle _style(TextBlock t) => TextStyle(
-    fontSize: t.fontSize, color: Color(t.color), height: 1.35, fontWeight: t.bold ? FontWeight.w700 : FontWeight.w400);
+TextStyle _style(TextBlock t) {
+  final s = TextStyle(
+      fontSize: t.fontSize,
+      color: Color(t.color),
+      height: 1.35,
+      fontWeight: t.bold ? FontWeight.w700 : FontWeight.w400);
+  return t.hand ? handwriting.style(s) : s;
+}
 
 class _TextView extends StatelessWidget {
   const _TextView({required this.block, required this.selected, this.paper = 0xFFFFFFFF});

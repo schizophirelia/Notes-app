@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import '../audio/transcript_files.dart';
 import '../canvas/notebook_controller.dart';
 import '../data/local_store.dart';
+import '../hand/hand_doc.dart';
+import '../hand/handwriting.dart';
 import '../models/models.dart';
 import 'drive_api.dart';
 import 'merge.dart';
@@ -82,6 +84,7 @@ class SyncState {
 /// both directions, so notebooks can be edited here and on the website.
 /// Layout, all flat in one folder:
 ///   `library.json`             folders + notebook summaries (key `library`)
+///   `handwriting.json`         the handwriting font (key `handwriting`)
 ///   `ID.notebook.json`         one per notebook (key `nb:ID`)
 ///   `ID__NAME`                 images and PDF pages (key `asset:ID/NAME`)
 ///
@@ -171,6 +174,7 @@ class DriveSync {
       await _tidyAssets();
       _uploaded += await _syncTranscripts(state.hashes);
       final n = await _syncLibrary();
+      await _syncHandwriting();
       state
         ..lastSync = DateTime.now()
         ..notebooks = n;
@@ -447,6 +451,45 @@ class DriveSync {
     _state.remotes[key] = done.file.md5;
     _state.hashes[key] = _md5(utf8.encode(jsonEncode(doc(merged))));
     return metas.length;
+  }
+
+  /// The handwriting font. It is one thing rather than many, so when two
+  /// tablets both changed it the newest one wins.
+  Future<void> _syncHandwriting() async {
+    const key = 'handwriting';
+    final mine = await store.loadHandwriting(), remote = _remote[key];
+    if (mine == null && remote == null) return;
+    final bytes = mine == null ? null : utf8.encode(jsonEncode(mine.toJson()));
+    final hash = bytes == null ? null : _md5(bytes);
+    final newHere = hash != null && _state.hashes[key] != hash;
+    if (remote != null && (hash == null || remote.md5 != _state.knownRemote(key))) {
+      HandDoc? theirs;
+      try {
+        theirs = HandDoc.fromJson(jsonDecode(utf8.decode(await api.download(remote.id))) as Json);
+      } catch (e) {
+        if (e is DriveError) rethrow;
+        // Damaged, or from a newer version: keep what is here.
+      }
+      if (theirs != null && (mine == null || !newHere || theirs.updatedAt.isAfter(mine.updatedAt))) {
+        await store.saveHandwriting(theirs);
+        await handwriting.load(store);
+        _state.hashes[key] = _md5(utf8.encode(jsonEncode(theirs.toJson())));
+        _state.remotes[key] = remote.md5;
+        _received++;
+        return;
+      }
+    }
+    if (bytes == null || (remote != null && !newHere && remote.md5 == _state.knownRemote(key))) return;
+    final sent = _remote[key] = await api.put(
+        id: remote?.id,
+        name: 'handwriting.json',
+        parent: _folder,
+        bytes: bytes,
+        mime: 'application/json',
+        props: {'key': key});
+    _state.hashes[key] = hash;
+    _state.remotes[key] = sent.md5;
+    _uploaded++;
   }
 
   /// Copies each recording's transcript into the "Notes transcripts" folder

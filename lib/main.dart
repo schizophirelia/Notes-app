@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'data/local_store.dart';
+import 'hand/handwriting.dart';
 import 'screens/library_screen.dart';
 import 'theme.dart';
 
@@ -25,6 +28,7 @@ Future<void> main() async {
   final store = await LocalStore.open();
   themeMode.value = themeModeFromName((await store.loadPrefs())['themeMode']);
   runApp(StudyApp(store: store));
+  unawaited(handwriting.load(store));
 }
 
 class StudyApp extends StatelessWidget {
