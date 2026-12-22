@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../canvas/notebook_controller.dart' show NotebookController;
 import '../data/local_store.dart';
+import '../desk/desk_screen.dart';
 import '../import/importer.dart';
 import '../models/models.dart';
 import '../search/handwriting.dart' show indexHandwriting;
@@ -377,6 +378,12 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   // Study streak and exams for the header strip and sidebar.
   List<Exam> _exams = [];
   StudyStats? _stats;
+
+  Future<void> _openDesk() async {
+    await Navigator.of(context).push(
+        NotebookRoute<void>(builder: (_) => DeskScreen(store: store, onOpen: _openMeta, examBadge: examCountdown)));
+    await _reload();
+  }
 
   Future<void> _openStats() async {
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => StatsScreen(store: store)));
@@ -807,6 +814,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       onSync: () => showSyncSettings(context, store),
       onHandwriting: () => openHandScreen(context, store),
       onClaudePdfs: _showClaudePdfs,
+      onDesk: _openDesk,
       onStats: _openStats,
       streak: _stats?.streak ?? 0,
       onThemeMode: _setThemeMode,
@@ -1280,6 +1288,7 @@ class _Sidebar extends StatelessWidget {
     required this.onSync,
     required this.onHandwriting,
     required this.onClaudePdfs,
+    required this.onDesk,
     required this.onStats,
     required this.onThemeMode,
     this.streak = 0,
@@ -1293,6 +1302,7 @@ class _Sidebar extends StatelessWidget {
   final VoidCallback onSync;
   final VoidCallback onHandwriting;
   final VoidCallback onClaudePdfs;
+  final VoidCallback onDesk;
   final VoidCallback onStats;
   final int streak;
   final ValueChanged<ThemeMode> onThemeMode;
@@ -1403,6 +1413,7 @@ class _Sidebar extends StatelessWidget {
       item(AppIcons.allNotebooks, 'All notebooks', const _All(), view is _All),
       item(AppIcons.favorites, 'Favorites', const _Favorites(), view is _Favorites),
       item(AppIcons.recent, 'Recent', const _Recent(), view is _Recent),
+      service(AppIcons.layout, 'Desk', onDesk),
       service(AppIcons.stats, 'Study stats & exams', onStats,
           trailing: streak == 0
               ? null

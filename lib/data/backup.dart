@@ -38,6 +38,7 @@ class Backup {
       (rel.startsWith('notebooks/') ||
           rel.startsWith('templates/') ||
           rel == 'folders.json' ||
+          rel == 'desk.json' ||
           rel == 'prefs.json' ||
           rel == _hand);
 
@@ -62,7 +63,8 @@ class Backup {
         await _mergeFolders(f.content);
         continue;
       }
-      if (rel == 'prefs.json' && await out.exists()) continue; // keep this device's settings
+      // Keep this device's settings and desk.
+      if ((rel == 'prefs.json' || rel == 'desk.json') && await out.exists()) continue;
       if (rel == _hand && (await store.loadHandwriting())?.glyphs.isNotEmpty == true) continue; // likewise
       await out.writeAsBytes(f.content);
     }

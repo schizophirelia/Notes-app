@@ -50,7 +50,7 @@ class NotebookCover extends StatelessWidget {
                   fit: BoxFit.cover,
                   errorBuilder: (_, __, ___) => ColoredBox(color: Color(design.coverColor)))
         else
-          CustomPaint(painter: _CoverPainter(Color(design.coverColor), design.coverPattern)),
+          CustomPaint(painter: CoverPainter(Color(design.coverColor), design.coverPattern)),
         // spine
         Positioned(
           left: 0,
@@ -115,8 +115,9 @@ class NotebookCover extends StatelessWidget {
   }
 }
 
-class _CoverPainter extends CustomPainter {
-  _CoverPainter(this.color, this.pattern);
+/// The colored board of a cover, without its title.
+class CoverPainter extends CustomPainter {
+  CoverPainter(this.color, this.pattern);
   final Color color;
   final String pattern;
 
@@ -169,7 +170,7 @@ class _CoverPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_CoverPainter old) => old.color != color || old.pattern != pattern;
+  bool shouldRepaint(CoverPainter old) => old.color != color || old.pattern != pattern;
 }
 
 /// Miniature of a paper template.

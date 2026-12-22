@@ -5,11 +5,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show FrameTiming;
 
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:study_app/canvas/notebook_controller.dart';
 import 'package:study_app/data/local_store.dart';
+import 'package:study_app/desk/desk_screen.dart';
 import 'package:study_app/hand/hand_doc.dart';
 import 'package:study_app/hand/handwriting.dart';
 import 'package:study_app/main.dart';
@@ -185,6 +187,86 @@ void main() {
     await handwriting.load(store);
     await t.pumpWidget(const SizedBox());
     await settle(t, 3);
+  });
+
+  testWidgets('the desk zooms, moves a notebook and opens it', (t) async {
+    AutoSync.active = false;
+    final store = await LocalStore.open();
+    final made = <String>[];
+    final folder = Folder(name: 'Desk test');
+    await store.saveFolders([...await store.loadFolders(), folder]);
+    for (var i = 0; i < 80; i++) {
+      final nb = Notebook(
+          title: 'Desk $i',
+          folderId: i.isEven ? folder.id : null,
+          design: NotebookDesign(coverColor: 0xFF1E88E5, coverPattern: ['linen', 'dots', 'stripe'][i % 3]));
+      await store.save(nb);
+      made.add(nb.id);
+    }
+    await t.pumpWidget(StudyApp(key: UniqueKey(), store: store));
+    await settle(t, 30);
+    if (find.text('Desk').evaluate().isEmpty) {
+      await t.tap(find.byTooltip('Open navigation menu'));
+      await settle(t, 8);
+    }
+    await t.tap(find.text('Desk'));
+    await settle(t, 40);
+    final c = t.state<DeskScreenState>(find.byType(DeskScreen)).c;
+    expect(c.layout.items.length, greaterThanOrEqualTo(80));
+
+    // Zoom in and out with two fingers, timing the frames.
+    final frames = <FrameTiming>[];
+    void collect(List<FrameTiming> f) => frames.addAll(f);
+    t.binding.addTimingsCallback(collect);
+    final mid = c.view.center(Offset.zero);
+    for (final (from, to) in [(60.0, 300.0), (300.0, 60.0)]) {
+      final a = await t.startGesture(mid - Offset(from, 0), pointer: 81);
+      final b = await t.startGesture(mid + Offset(from, 0), pointer: 82);
+      for (var i = 1; i <= 60; i++) {
+        final x = from + (to - from) * i / 60;
+        await a.moveTo(mid - Offset(x, 0));
+        await b.moveTo(mid + Offset(x, 0));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      await a.up();
+      await b.up();
+      await settle(t, 10);
+    }
+    await Future<void>.delayed(const Duration(seconds: 2)); // timings come in batches
+    t.binding.removeTimingsCallback(collect);
+    final build = [for (final f in frames) f.buildDuration.inMicroseconds]..sort();
+    final raster = [for (final f in frames) f.rasterDuration.inMicroseconds]..sort();
+    debugPrint('DESK FRAMES ${frames.length}: build median ${build[build.length ~/ 2]} us, '
+        '95% ${build[build.length * 95 ~/ 100]} us; raster median ${raster[raster.length ~/ 2]} us');
+
+    // Hold a notebook, move it, and it is still there after coming back.
+    final item = c.layout.items.firstWhere((i) => i.id == made[1]);
+    c.flyTo(item.rect.inflate(60));
+    await settle(t, 15);
+    final before = item.pos;
+    final g = await t.startGesture(c.toScreen(item.rect.center), kind: PointerDeviceKind.touch);
+    await t.pump(const Duration(milliseconds: 500));
+    await g.moveBy(const Offset(40, 50));
+    await t.pump(const Duration(milliseconds: 50));
+    await g.up();
+    await settle(t, 6);
+    expect((item.pos - before).dx, closeTo(40 / c.scale, 1));
+
+    await t.tapAt(c.toScreen(item.rect.center));
+    await settle(t, 20);
+    expect(find.byType(NotebookScreen), findsOneWidget);
+    await t.pageBack();
+    await settle(t, 20);
+    expect(find.byType(DeskScreen), findsOneWidget);
+    expect(c.layout.items.firstWhere((i) => i.id == made[1]).pos, item.pos);
+
+    await t.tap(find.byTooltip('Back to the library'));
+    await settle(t, 15);
+    expect(find.byType(DeskScreen), findsNothing);
+    for (final id in made) {
+      await store.delete(id);
+    }
+    await store.saveFolders((await store.loadFolders()).where((f) => f.id != folder.id).toList());
   });
 
   testWidgets('a lecture is recorded, and tapping a word plays from when it was written', (t) async {

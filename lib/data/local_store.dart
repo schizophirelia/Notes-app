@@ -16,6 +16,7 @@ import '../models/models.dart';
 //   notebooks/<id>/assets/         imported PDF pages and pictures
 //   folders.json                   the folder tree
 //   handwriting.json               the letters of your handwriting font
+//   desk.json                      where everything lies on the desk
 //   *.bak                          the version before the last save, read when
 //                                  the current file is missing or damaged
 class LocalStore {
@@ -76,6 +77,15 @@ class LocalStore {
       _read(_handwritingFile, (text) => HandDoc.fromJson(jsonDecode(text) as Map<String, dynamic>));
 
   Future<void> saveHandwriting(HandDoc doc) => _replace(_handwritingFile, [jsonEncode(doc.toJson())], keepOld: true);
+
+  // ---- the desk ----------------------------------------------------------------
+
+  File get _deskFile => File('${base.path}/desk.json');
+
+  /// Where the notebooks lie on the desk, or null when it was never opened.
+  Future<Map<String, dynamic>?> loadDesk() => _read(_deskFile, (text) => jsonDecode(text) as Map<String, dynamic>);
+
+  Future<void> saveDesk(Map<String, dynamic> desk) => _replace(_deskFile, [jsonEncode(desk)], keepOld: true);
 
   // ---- small UI preferences (toolbar position etc.) ----------------------------
 
