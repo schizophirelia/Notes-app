@@ -12,8 +12,9 @@ import '../theme.dart';
 import '../widgets/app_icons.dart';
 import '../errors.dart';
 
-/// Runs a quiet sync when auto-sync is on: after a notebook closes and when
-/// the app goes to the background. Errors are kept for the settings dialog.
+/// Syncs by itself when auto-sync is on: after a notebook closes, when the app
+/// opens or goes to the background, and every minute in between to pick up
+/// what was changed on the website. Errors are kept for the settings dialog.
 class AutoSync {
   static Timer? _timer;
   static String? lastError;
@@ -27,10 +28,25 @@ class AutoSync {
     _timer = Timer(delay, () => _go(store));
   }
 
-  static Future<void> _go(LocalStore store) async {
+  static Timer? _watch;
+
+  /// Looks for changes from the website every minute, until [unwatch].
+  static void watch(LocalStore store) {
+    if (!active || !GoogleAuth.instance.configured) return;
+    _watch?.cancel();
+    _watch = Timer.periodic(const Duration(minutes: 1), (_) => _go(store, quiet: true));
+  }
+
+  static void unwatch() {
+    _watch?.cancel();
+    _watch = null;
+  }
+
+  static Future<void> _go(LocalStore store, {bool quiet = false}) async {
     final state = await SyncState.load(store);
     if (DriveSync.running) return;
     if (!state.enabled) {
+      if (quiet) return;
       // Full sync is off, but transcripts still go to Drive when Google is
       // signed in (for the PDFs-from-Claude inbox, say).
       try {
@@ -39,7 +55,7 @@ class AutoSync {
       return;
     }
     try {
-      await DriveSync(store, DriveApi(GoogleAuth.instance.token)).run();
+      await DriveSync(store, DriveApi(GoogleAuth.instance.token)).run(quiet: quiet);
       lastError = null;
     } catch (e) {
       lastError = plainError(e);
@@ -109,10 +125,12 @@ class _SyncSettingsState extends State<_SyncSettings> {
   Future<void> _syncNow() => _job('Syncing…', () async {
         final r = await DriveSync(widget.store, DriveApi(_auth.token)).run();
         AutoSync.lastError = null;
-        return r.uploaded == 0 && r.removed == 0
-            ? 'Everything is already up to date.'
-            : 'Done: ${r.uploaded} file${r.uploaded == 1 ? '' : 's'} uploaded'
-                '${r.removed > 0 ? ', ${r.removed} removed' : ''}.';
+        if (r.uploaded == 0 && r.removed == 0 && r.received == 0) return 'Everything is already up to date.';
+        return 'Done: ${[
+          '${r.uploaded} file${r.uploaded == 1 ? '' : 's'} uploaded',
+          if (r.received > 0) '${r.received} notebook${r.received == 1 ? '' : 's'} updated from Drive',
+          if (r.removed > 0) '${r.removed} removed',
+        ].join(', ')}.';
       });
 
   Future<void> _signOut() => _job('Signing out…', () async {
@@ -152,7 +170,7 @@ class _SyncSettingsState extends State<_SyncSettings> {
           else if (!signedIn)
             Text(
                 'Sign in with Google to copy your notebooks to a "$kSyncFolderName" folder in your Drive. '
-                'The website then shows them on any computer. The app can only see files it made.',
+                'You can then read and edit them on the website, on any computer, and the changes come back here. The app can only see files it made.',
                 style: TextStyle(color: p.body))
           else ...[
             Text('Signed in as ${s!.email}', style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -163,7 +181,7 @@ class _SyncSettingsState extends State<_SyncSettings> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Sync automatically'),
-              subtitle: const Text('After you close a notebook and when you leave the app'),
+              subtitle: const Text('While the app is open, and when you leave it'),
               value: s.enabled,
               onChanged: (v) async {
                 s.enabled = v;

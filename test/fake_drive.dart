@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -23,6 +24,31 @@ class FakeDrive {
         DateTime.now().add(Duration(minutes: revisions[id]?.length ?? 0)),
         files[id]!['content'] as List<int>
       ));
+
+  /// Run just before an upload lands, to save something in between.
+  Future<void> Function(String id)? beforeUpload;
+
+  Map<String, dynamic> _json(String id) {
+    final f = files[id]!;
+    final content = f['content'] as List<int>?;
+    return {
+      'id': id,
+      'name': f['name'],
+      'appProperties': f['appProperties'] ?? {},
+      if (f['modifiedTime'] != null) 'modifiedTime': f['modifiedTime'],
+      if (f['description'] != null) 'description': f['description'],
+      if (f['trashed'] == true) 'trashed': true,
+      if (content != null) 'md5Checksum': md5.convert(content).toString(),
+      if (revisions[id]?.isNotEmpty ?? false) 'headRevisionId': revisions[id]!.last.$1,
+    };
+  }
+
+  /// Saves a new version of a file, as another device would.
+  void replace(String key, List<int> content) {
+    final id = files.entries.firstWhere((e) => (e.value['appProperties'] as Map?)?['key'] == key).key;
+    files[id] = {...files[id]!, 'content': content};
+    _version(id);
+  }
 
   bool _match(Map<String, dynamic> f, String q) {
     if (f['trashed'] == true) return false;
@@ -84,14 +110,7 @@ class FakeDrive {
       final q = r.url.queryParameters['q']!;
       final hits = [
         for (final e in files.entries)
-          if (_match(e.value, q))
-            {
-              'id': e.key,
-              'name': e.value['name'],
-              'appProperties': e.value['appProperties'],
-              if (e.value['modifiedTime'] != null) 'modifiedTime': e.value['modifiedTime'],
-              if (e.value['description'] != null) 'description': e.value['description'],
-            }
+          if (_match(e.value, q)) _json(e.key)
       ];
       return http.Response.bytes(utf8.encode(jsonEncode({'files': hits})), 200,
           headers: {'content-type': 'application/json; charset=utf-8'});
@@ -105,14 +124,15 @@ class FakeDrive {
       final id = 'f${_n++}';
       files[id] = _multipart(req);
       _version(id);
-      return http.Response(jsonEncode({'id': id}), 200);
+      return http.Response.bytes(utf8.encode(jsonEncode(_json(id))), 200);
     }
     if (r.method == 'PATCH' && path.startsWith('/upload/drive/v3/files/')) {
       final id = path.split('/').last;
       final m = _multipart(req);
+      await beforeUpload?.call(id);
       files[id] = {...files[id]!, ...m};
       _version(id);
-      return http.Response(jsonEncode({'id': id}), 200);
+      return http.Response.bytes(utf8.encode(jsonEncode(_json(id))), 200);
     }
     if (r.method == 'PATCH' && path.startsWith('/drive/v3/files/') && !path.contains('/revisions')) {
       final id = path.split('/').last;
@@ -129,7 +149,12 @@ class FakeDrive {
           jsonEncode({
             'revisions': [
               for (final x in list)
-                {'id': x.$1, 'modifiedTime': x.$2.toUtc().toIso8601String(), 'size': '${x.$3.length}'}
+                {
+                  'id': x.$1,
+                  'modifiedTime': x.$2.toUtc().toIso8601String(),
+                  'size': '${x.$3.length}',
+                  'md5Checksum': md5.convert(x.$3).toString(),
+                }
             ]
           }),
           200);
@@ -138,16 +163,7 @@ class FakeDrive {
     if (r.method == 'GET' && path.startsWith('/drive/v3/files/')) {
       final id = path.split('/').last;
       if (r.url.queryParameters['alt'] != 'media') {
-        final f = files[id]!;
-        return http.Response(
-            jsonEncode({
-              'id': id,
-              'name': f['name'],
-              'appProperties': f['appProperties'] ?? {},
-              if (f['modifiedTime'] != null) 'modifiedTime': f['modifiedTime'],
-              if (f['description'] != null) 'description': f['description'],
-            }),
-            200);
+        return http.Response.bytes(utf8.encode(jsonEncode(_json(id))), 200);
       }
       return http.Response.bytes(files[id]!['content'] as List<int>, 200);
     }

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -23,6 +24,7 @@ import '../study/flashcards.dart';
 import '../study/study_timer.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
+import '../widgets/asset_image.dart' show onWebsite;
 import '../widgets/designs.dart';
 import '../widgets/tool_glyph.dart';
 import 'ai_sheets.dart';
@@ -70,7 +72,7 @@ class NotebookScreen extends StatefulWidget {
   State<NotebookScreen> createState() => _NotebookScreenState();
 }
 
-class _NotebookScreenState extends State<NotebookScreen> {
+class _NotebookScreenState extends State<NotebookScreen> with WidgetsBindingObserver {
   late final NotebookController c = NotebookController(widget.notebook, widget.store);
   late final StudyTimer _timer = StudyTimer(widget.notebook, onLogged: () => c.changed())
     ..onPhaseEnd = (breakStarts) {
@@ -99,6 +101,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
       if (mounted) await showClaudeSettings(context, widget.store);
       if (!await Claude.hasKey()) return;
     }
+    if (!mounted) return;
     setState(() => _aiBusy = true);
     _toast(working);
     try {
@@ -181,7 +184,33 @@ class _NotebookScreenState extends State<NotebookScreen> {
   AudioController? _audioCtl; // made on first use, so the microphone plugin only starts if you record
   AudioController get _audio => _audioCtl ??= AudioController(c, audioServiceFactory(), _assets);
   bool get _recording => _audioCtl?.isRecording ?? false;
-  int _visiblePage = 0;
+
+  /// The page in view. Only the page bar and the sidebar follow it, so
+  /// scrolling from page to page doesn't rebuild the whole screen.
+  final _visiblePage = ValueNotifier<int>(0);
+
+  void _pageSeen(int i) {
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      // Found while laying out (a rotation, the split moved): tell it after.
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _visiblePage.value = i;
+      });
+    } else {
+      _visiblePage.value = i;
+    }
+  }
+
+  /// The study cards, worked out again only when the notebook changed.
+  List<StudyCard> _deck = const [];
+  int _deckRev = -1;
+  List<StudyCard> get _cards {
+    if (_deckRev != c.rev) {
+      _deckRev = c.rev;
+      _deck = buildDeck(c.notebook);
+    }
+    return _deck;
+  }
+
   bool _sidebar = false;
   bool _audioOpen = false;
 
@@ -227,17 +256,31 @@ class _NotebookScreenState extends State<NotebookScreen> {
   @override
   void initState() {
     super.initState();
-    c.loadPenPrefs();
+    WidgetsBinding.instance.addObserver(this);
+    c.onSaveFailed = (e) {
+      if (mounted) _toast('${couldnt('save your notes', e)} Notes keeps trying while this stays open.');
+    };
+    c
+      ..loadPenPrefs()
+      ..prepareSave();
     c.addListener(_scheduleIndex);
     final start = widget.initialPageId == null ? -1 : c.indexOfPage(widget.initialPageId!);
     if (start > 0) {
       c.pageIndex = start;
-      _visiblePage = start;
-      WidgetsBinding.instance.addPostFrameCallback((_) => c.goToPage(start));
+      _visiblePage.value = start;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) c.goToPage(start);
+      });
     }
     c.onShapeSnapped = () => HapticFeedback.selectionClick();
     _loadFocus();
     _startActiveLog();
+  }
+
+  /// Leaving the app saves at once: Android may stop it any time after that.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) c.saveIfChanged();
   }
 
   /// Reads handwriting for search a few seconds after you stop writing.
@@ -251,15 +294,18 @@ class _NotebookScreenState extends State<NotebookScreen> {
       _recognizer ??= inkRecognizerFactory();
       final r = _recognizer;
       if (r == null || !mounted) return;
-      if (await indexHandwriting(c.notebook, r)) await c.flush();
+      if (await indexHandwriting(c.notebook, r) && mounted) await c.flush();
     } catch (_) {
       // No model yet (offline) or recognizer unavailable: try again later.
     }
   }
 
-  void _toast(String msg) => ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(msg)));
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
+  }
 
   /// A small "Undo"/"Redo" pill after a two- or three-finger tap.
   String? _flashText;
@@ -317,7 +363,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
     var minutes = 0;
     _activeTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       // Backups: during long sessions, copy to Drive every 10 minutes.
-      if (++minutes % 10 == 0) c.flush().then((_) => AutoSync.kick(widget.store));
+      if (++minutes % 10 == 0) c.saveIfChanged().then((_) => AutoSync.kick(widget.store));
       if (c.rev == _lastRev || _timer.running) return;
       final k = dayKey(DateTime.now());
       c.notebook.studyLog[k] = (c.notebook.studyLog[k] ?? 0) + 1;
@@ -339,10 +385,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
   void _toggleFocus() {
     setState(() => _focus = !_focus);
     _applySystemBars();
-    widget.store.loadPrefs().then((p) {
-      p['focusMode'] = _focus;
-      return widget.store.savePrefs(p);
-    });
+    widget.store.updatePrefs((p) => p['focusMode'] = _focus);
   }
 
   /// Focus also hides Android's status and navigation bars (swipe from the
@@ -353,7 +396,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
   }
 
   Future<void> _snip() async {
-    final ok = await c.snipSelection(PageRenderer(widget.store.assetsDir(c.notebook.id).path).renderArea);
+    final ok = await c.snipSelection(_renderArea);
     if (mounted) {
       _toast(ok ? 'Snipped. Go to any page or notebook, pick the lasso and tap Paste.' : 'Select an area first.');
     }
@@ -382,30 +425,47 @@ class _NotebookScreenState extends State<NotebookScreen> {
       }
       return;
     }
-    await c.flush();
-    final nb = await widget.store.loadNotebook(l.notebookId!);
-    if (!mounted) return;
-    if (nb == null) return _toast('That notebook was deleted.');
+    await c.saveIfChanged();
+    final nb = await _load(l.notebookId!);
+    if (!mounted || nb == null) return;
     await Navigator.of(context).push(NotebookRoute<void>(
       builder: (_) => NotebookScreen(notebook: nb, store: widget.store, initialPageId: l.pageId),
     ));
+    // A link back may have led to this same notebook and changed it.
+    if (mounted) c.changed(save: false);
+  }
+
+  /// Another notebook to show. One that is already open further back is
+  /// shared, not loaded a second time: two copies would overwrite each other.
+  Future<Notebook?> _load(String id) async {
+    if (NotebookController.live[id] case final open?) return open.notebook;
+    try {
+      final nb = await widget.store.loadNotebook(id);
+      if (nb == null) _toast('That notebook was deleted.');
+      return nb;
+    } catch (e) {
+      _toast(couldnt('open that notebook', e));
+      return null;
+    }
   }
 
   /// Somewhere sensible on the current page to drop a sticker or picture.
   Offset get _dropPoint => Offset(c.page.width / 2, math.min(c.page.height / 2, 500));
 
   Future<void> _study() async {
-    final deck = buildDeck(c.notebook);
+    final deck = _cards;
     final due = deck.where((k) => isDue(c.notebook, k)).length;
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => StudyScreen(c: c, assetsDir: _assets, all: due == 0 && deck.isNotEmpty),
     ));
+    if (!mounted) return;
     c.revealedTapes.clear();
     c.changed(save: false);
   }
 
   Future<void> _splitScreen() async {
-    final metas = (await widget.store.listNotebooks()).where((m) => m.id != c.notebook.id).toList();
+    final metas =
+        (await widget.store.listNotebooks()).where((m) => m.id != c.notebook.id && m.deletedAt == null).toList();
     if (!mounted) return;
     if (metas.isEmpty) return _toast('Make another notebook first.');
     final id = await showDialog<String>(
@@ -418,8 +478,8 @@ class _NotebookScreenState extends State<NotebookScreen> {
       ),
     );
     if (id == null) return;
-    await c.flush();
-    final other = await widget.store.loadNotebook(id);
+    await c.saveIfChanged();
+    final other = await _load(id);
     if (other == null || !mounted) return;
     await Navigator.of(context).pushReplacement(NotebookRoute<void>(
       builder: (_) => SplitScreen(store: widget.store, left: c.notebook, right: other),
@@ -475,7 +535,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
       case 'grid':
         final i = await Navigator.of(context)
             .push<int>(MaterialPageRoute(builder: (_) => PageGridScreen(c: c, assetsDir: _assets)));
-        if (i != null) c.goToPage(i);
+        if (i != null && mounted) c.goToPage(i);
     }
   }
 
@@ -560,6 +620,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _indexTimer?.cancel();
     c.removeListener(_scheduleIndex);
     _audioCtl?.dispose();
@@ -570,6 +631,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
     _activeTimer?.cancel();
     if (_focus && !kIsWeb) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     c.dispose();
+    _visiblePage.dispose();
     super.dispose();
   }
 
@@ -578,11 +640,11 @@ class _NotebookScreenState extends State<NotebookScreen> {
     return ListenableBuilder(
       listenable: c,
       builder: (context, _) {
-        final deck = buildDeck(c.notebook);
+        final deck = _cards;
         final due = deck.where((k) => isDue(c.notebook, k)).length;
         final compact = widget.compact;
         return PopScope(
-          onPopInvokedWithResult: (_, __) => c.flush(),
+          onPopInvokedWithResult: (_, __) => c.saveIfChanged(),
           child: Scaffold(
             backgroundColor: context.pal.desk,
             appBar: _focus
@@ -647,12 +709,13 @@ class _NotebookScreenState extends State<NotebookScreen> {
                           onPressed: _study,
                           icon: Badge(isLabelVisible: due > 0, label: Text('$due'), child: Icon(AppIcons.study)),
                         ),
-                      IconButton(
-                          tooltip: 'Ask Claude',
-                          isSelected: _askOpen,
-                          onPressed: () => setState(() => _askOpen = !_askOpen),
-                          icon: Icon(AppIcons.claudeLine),
-                          selectedIcon: Icon(AppIcons.claude, color: const Color(NotebookAi.claudeInk))),
+                      if (!onWebsite)
+                        IconButton(
+                            tooltip: 'Ask Claude',
+                            isSelected: _askOpen,
+                            onPressed: () => setState(() => _askOpen = !_askOpen),
+                            icon: Icon(AppIcons.claudeLine),
+                            selectedIcon: Icon(AppIcons.claude, color: const Color(NotebookAi.claudeInk))),
                       _InsertMenu(onSelected: _insert),
                       _PageMenu(
                           c: c, onMore: _more, compact: compact, audioOpen: _audioOpen, due: due, cards: deck.length),
@@ -672,11 +735,14 @@ class _NotebookScreenState extends State<NotebookScreen> {
                     child: _sidebar
                         ? DecoratedBox(
                             decoration: BoxDecoration(border: Border(right: BorderSide(color: context.pal.border))),
-                            child: PageSidebar(
-                              c: c,
-                              assetsDir: _assets,
-                              visiblePage: _visiblePage,
-                              onClose: () => setState(() => _sidebar = false),
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _visiblePage,
+                              builder: (context, seen, _) => PageSidebar(
+                                c: c,
+                                assetsDir: _assets,
+                                visiblePage: seen,
+                                onClose: () => setState(() => _sidebar = false),
+                              ),
                             ),
                           )
                         : const SizedBox.shrink(),
@@ -691,7 +757,7 @@ class _NotebookScreenState extends State<NotebookScreen> {
                       assetsDir: _assets,
                       topInset: 76,
                       bottomInset: c.zoomBox != null ? 380 : (_focus ? 24 : 96),
-                      onVisiblePage: (i) => setState(() => _visiblePage = i),
+                      onVisiblePage: _pageSeen,
                       onOpenLink: _openLink,
                       onAudioTap: _onAudioTap,
                       onTapGesture: _flash,
@@ -782,7 +848,15 @@ class _NotebookScreenState extends State<NotebookScreen> {
                     Positioned(left: 0, right: 0, bottom: 0, child: _ZoomPanel(c: c, assetsDir: _assets))
                   else if (!_focus)
                     Positioned(
-                        bottom: 14, left: 12, right: 12, child: Center(child: _PageBar(c: c, visible: _visiblePage))),
+                        bottom: 14,
+                        left: 12,
+                        right: 12,
+                        child: Center(
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: _visiblePage,
+                            builder: (context, seen, _) => _PageBar(c: c, visible: seen),
+                          ),
+                        )),
                 ]),
               ),
             ]),
@@ -1203,13 +1277,13 @@ class _Toolbar extends StatelessWidget {
         action(AppIcons.cut, 'Cut', c.cutSelection),
         action(AppIcons.duplicate, 'Duplicate', c.duplicateSelection),
         action(AppIcons.delete, 'Delete selection', c.deleteSelection),
-        if (actions != null)
+        if (actions != null && !onWebsite)
           TextButton.icon(
             onPressed: actions!.toText,
             icon: Icon(AppIcons.typed, size: 18),
             label: const Text('To text'),
           ),
-        if (actions != null)
+        if (actions != null && !onWebsite)
           TextButton.icon(
             key: const ValueKey('calculate'),
             onPressed: actions!.calculate,
@@ -1232,13 +1306,15 @@ class _Toolbar extends StatelessWidget {
             _ => null,
           },
           itemBuilder: (_) => [
-            _menu('ai:explain', AppIcons.explain, 'Claude: explain this'),
-            _menu('ai:check', AppIcons.checkWork, 'Claude: check my work'),
-            _menu('ai:solve', AppIcons.solve, 'Claude: solve with steps'),
-            _menu('ai:math', AppIcons.solve, 'Claude: handwriting to typed maths'),
-            _menu('ai:neat', AppIcons.neaten, 'Claude: rewrite in neat script'),
-            const PopupMenuDivider(),
-            _menu('look', AppIcons.translate, 'Translate or look up'),
+            if (!onWebsite) ...[
+              _menu('ai:explain', AppIcons.explain, 'Claude: explain this'),
+              _menu('ai:check', AppIcons.checkWork, 'Claude: check my work'),
+              _menu('ai:solve', AppIcons.solve, 'Claude: solve with steps'),
+              _menu('ai:math', AppIcons.solve, 'Claude: handwriting to typed maths'),
+              _menu('ai:neat', AppIcons.neaten, 'Claude: rewrite in neat script'),
+              const PopupMenuDivider(),
+              _menu('look', AppIcons.translate, 'Translate or look up'),
+            ],
             _menu('snip', AppIcons.snip, 'Snip as picture'),
             _menu('move', AppIcons.moveTo, 'Move to page…'),
             if (onLink != null) _menu('link', AppIcons.link, 'Link to a page…'),
@@ -1326,11 +1402,11 @@ class _FloatingToolsState extends State<_FloatingTools> {
   }
 
   Future<void> _save() async {
-    final p = await widget.store.loadPrefs();
-    p['toolsCollapsed'] = _collapsed;
-    if (_barPos != null) p['toolbarPos'] = [_barPos!.dx, _barPos!.dy];
-    if (_ballPos != null) p['toolballPos'] = [_ballPos!.dx, _ballPos!.dy];
-    await widget.store.savePrefs(p);
+    await widget.store.updatePrefs((p) {
+      p['toolsCollapsed'] = _collapsed;
+      if (_barPos != null) p['toolbarPos'] = [_barPos!.dx, _barPos!.dy];
+      if (_ballPos != null) p['toolballPos'] = [_ballPos!.dx, _ballPos!.dy];
+    });
   }
 
   Size _sizeOf(GlobalKey k, Size fallback) => (k.currentContext?.findRenderObject() as RenderBox?)?.size ?? fallback;
@@ -1597,17 +1673,21 @@ class _InsertMenu extends StatelessWidget {
             child: ListTile(leading: Icon(AppIcons.layout), title: const Text('New page with layout…'))),
         const PopupMenuDivider(),
         PopupMenuItem(value: 'pdf', child: ListTile(leading: Icon(AppIcons.pdf), title: const Text('PDF pages'))),
-        PopupMenuItem(
-            value: 'camera',
-            child: ListTile(leading: Icon(AppIcons.camera), title: const Text('Photo of a worksheet'))),
-        PopupMenuItem(
-            value: 'scan',
-            child: ListTile(leading: Icon(AppIcons.scan), title: const Text('Scan document (crops and straightens)'))),
+        if (!onWebsite)
+          PopupMenuItem(
+              value: 'camera',
+              child: ListTile(leading: Icon(AppIcons.camera), title: const Text('Photo of a worksheet'))),
+        if (!onWebsite)
+          PopupMenuItem(
+              value: 'scan',
+              child:
+                  ListTile(leading: Icon(AppIcons.scan), title: const Text('Scan document (crops and straightens)'))),
         PopupMenuItem(
             value: 'gallery', child: ListTile(leading: Icon(AppIcons.photo), title: const Text('Page from a picture'))),
-        PopupMenuItem(
-            value: 'template',
-            child: ListTile(leading: Icon(AppIcons.template), title: const Text('Page from my templates…'))),
+        if (!onWebsite)
+          PopupMenuItem(
+              value: 'template',
+              child: ListTile(leading: Icon(AppIcons.template), title: const Text('Page from my templates…'))),
         PopupMenuItem(
             value: 'space',
             child: ListTile(
@@ -1689,13 +1769,15 @@ class _PageMenu extends StatelessWidget {
         _item('Study flashcards', AppIcons.study, () => onMore('study'),
             trailing: due > 0 ? Badge(label: Text('$due due')) : (cards > 0 ? Text('$cards') : null)),
         _item('Study timer', AppIcons.timer, () => onMore('timer')),
-        _item(audioOpen ? 'Hide audio' : 'Record audio', AppIcons.mic, () => onMore('audio')),
-        _item('Turn this page\'s handwriting into text', AppIcons.typed, () => onMore('pageText')),
+        if (!onWebsite || c.notebook.recordings.isNotEmpty)
+          _item(audioOpen ? 'Hide audio' : (onWebsite ? 'Recordings' : 'Record audio'), AppIcons.mic,
+              () => onMore('audio')),
+        if (!onWebsite) _item('Turn this page\'s handwriting into text', AppIcons.typed, () => onMore('pageText')),
         _item('Answer keys…', AppIcons.answerKey, () => onMore('answers'),
             trailing: c.notebook.answerKeys.isEmpty ? null : Text('${c.notebook.answerKeys.length}')),
         if (!compact) _item('Focus: hide the top and bottom bars', AppIcons.focus, () => onMore('focus')),
         _item('Export or share PDF…', AppIcons.share, () => onMore('export')),
-        _item('Version history…', AppIcons.history, () => onMore('history')),
+        if (!onWebsite) _item('Version history…', AppIcons.history, () => onMore('history')),
         _item('Cover and paper…', AppIcons.design, () => onMore('design')),
         if (!compact) _item('Open another notebook side by side…', AppIcons.split, () => onMore('split')),
         const Divider(height: 12),

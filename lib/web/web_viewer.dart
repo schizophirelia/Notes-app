@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -12,59 +13,14 @@ import '../sync/drive_api.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/designs.dart';
-
-// ---- data: what the tablet put in Drive ---------------------------------------
-
-/// The synced library, read from the "Notes sync" folder in Drive.
-class WebLibrary {
-  WebLibrary._(this.api, this.files, this.folders, this.notebooks, this.updated);
-  final DriveApi api;
-  final Map<String, DriveFile> files;
-  final List<Folder> folders;
-  final List<NotebookMeta> notebooks;
-  final DateTime? updated;
-  final _notebooks = <String, Future<Notebook>>{};
-  final _assets = <String, Future<Uint8List?>>{};
-
-  /// Null when the tablet hasn't synced anything yet.
-  static Future<WebLibrary?> load(DriveApi api) async {
-    final folder = await api.findFolder();
-    if (folder == null) return null;
-    final files = {
-      for (final f in await api.children(folder.id))
-        if (f.key != null) f.key!: f
-    };
-    final lib = files['library'];
-    if (lib == null) return null;
-    final j = jsonDecode(utf8.decode(await api.download(lib.id))) as Map<String, dynamic>;
-    final metas = [
-      for (final m in (j['notebooks'] as List? ?? const [])) NotebookMeta.fromJson(m as Map<String, dynamic>)
-    ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    return WebLibrary._(
-      api,
-      files,
-      [for (final f in (j['folders'] as List? ?? const [])) Folder.fromJson(f as Map<String, dynamic>)],
-      metas,
-      lib.modified,
-    );
-  }
-
-  Future<Notebook> notebook(String id) => _notebooks[id] ??= () async {
-        final f = files['nb:$id'];
-        if (f == null) throw DriveError('This notebook has not synced yet.');
-        return Notebook.fromJson(jsonDecode(utf8.decode(await api.download(f.id))) as Map<String, dynamic>);
-      }();
-
-  Future<Uint8List?> asset(String notebookId, String name) => _assets['$notebookId/$name'] ??= () async {
-        final f = files['asset:$notebookId/$name'];
-        if (f == null) return null;
-        try {
-          return await api.download(f.id);
-        } catch (_) {
-          return null;
-        }
-      }();
-}
+import '../data/local_store.dart';
+import '../errors.dart';
+import '../screens/design_sheet.dart';
+import '../screens/notebook_screen.dart';
+import '../widgets/asset_image.dart';
+import 'drafts.dart';
+import 'shortcuts.dart';
+import 'web_notes.dart';
 
 String _pinHash(String id, String pin) => sha256.convert(utf8.encode('notes:$id:$pin')).toString();
 
@@ -83,48 +39,71 @@ String _when(DateTime t) {
 
 /// Sign-in hooks the page provides (the browser helper, or a fake in tests).
 class WebSession {
-  WebSession({required this.cached, required this.signIn, required this.signOut});
+  WebSession({
+    required this.cached,
+    required this.signIn,
+    required this.signOut,
+    Drafts? drafts,
+    this.setUnsaved = _ignore,
+  }) : drafts = drafts ?? MemoryDrafts();
+  static void _ignore(bool _) {}
   final String? Function() cached;
   final Future<String> Function({bool chooseAccount}) signIn;
   final void Function() signOut;
+
+  /// Where edits wait until Drive has them.
+  final Drafts drafts;
+
+  /// Told whether something isn't in Drive yet, so closing the tab can ask.
+  final void Function(bool unsaved) setUnsaved;
 }
 
-class NotesWebApp extends StatelessWidget {
-  const NotesWebApp({super.key, required this.session, this.apiFor});
+class NotesWebApp extends StatefulWidget {
+  const NotesWebApp({super.key, required this.session, this.apiFor, this.store});
   final WebSession session;
 
   /// Builds the Drive client for a token (tests pass a fake).
   final DriveApi Function(TokenProvider)? apiFor;
 
+  /// Where notebooks are worked on; in memory unless a test gives one.
+  final LocalStore? store;
+
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'Notes',
-        debugShowCheckedModeBanner: false,
-        theme: AppTheme.light(),
-        darkTheme: AppTheme.dark(),
-        home: WebHome(session: session, apiFor: apiFor),
-      );
+  State<NotesWebApp> createState() => _NotesWebAppState();
 }
 
-class WebHome extends StatefulWidget {
-  const WebHome({super.key, required this.session, this.apiFor});
-  final WebSession session;
-  final DriveApi Function(TokenProvider)? apiFor;
-  @override
-  State<WebHome> createState() => _WebHomeState();
-}
-
-class _WebHomeState extends State<WebHome> {
+class _NotesWebAppState extends State<NotesWebApp> with WidgetsBindingObserver {
   String? _token;
-  WebLibrary? _lib;
+  WebNotes? _notes;
   bool _loading = false, _empty = false;
   String? _error;
+  final _shortcuts = WebShortcuts();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _shortcuts.start(save: () => _notes?.send());
     _token = widget.session.cached();
     if (_token != null) _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _shortcuts.stop();
+    _notes?.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Leaving the tab sends what's waiting; coming back looks for news.
+    if (state == AppLifecycleState.resumed) {
+      _notes?.check();
+    } else if (_notes?.unsaved ?? false) {
+      _notes?.send();
+    }
   }
 
   Future<String> _tokenFor({bool refresh = false}) async {
@@ -138,8 +117,18 @@ class _WebHomeState extends State<WebHome> {
       _token = await widget.session.signIn(chooseAccount: choose);
       await _load();
     } catch (e) {
-      setState(() => _error = '$e'.replaceFirst('Exception: ', ''));
+      if (mounted) setState(() => _error = '$e'.replaceFirst('Exception: ', ''));
     }
+  }
+
+  /// Google's sign-in lasts an hour. Signing in again carries on right where
+  /// you were: the open notebook stays open.
+  Future<void> _signInAgain() async {
+    try {
+      _token = await widget.session.signIn(chooseAccount: false);
+      await _notes?.send();
+      await _notes?.check();
+    } catch (_) {}
   }
 
   Future<void> _load() async {
@@ -148,11 +137,21 @@ class _WebHomeState extends State<WebHome> {
       _error = null;
     });
     try {
-      final api = (widget.apiFor ?? DriveApi.new)(_tokenFor);
-      final lib = await WebLibrary.load(api);
+      final notes = WebNotes(
+        (widget.apiFor ?? DriveApi.new)(_tokenFor),
+        widget.store ?? LocalStore.at(Directory('/notes')),
+        widget.session.drafts,
+      );
+      final found = await notes.load();
+      if (!mounted) return notes.dispose();
       setState(() {
-        _lib = lib;
-        _empty = lib == null;
+        _empty = !found;
+        if (!found) return notes.dispose();
+        _notes?.dispose();
+        fetchAsset = notes.asset;
+        _notes = notes
+          ..addListener(() => widget.session.setUnsaved(notes.unsaved))
+          ..watch();
       });
     } on DriveError catch (e) {
       setState(() {
@@ -160,25 +159,48 @@ class _WebHomeState extends State<WebHome> {
         _error = e.message;
       });
     } catch (e) {
-      setState(() => _error = 'Could not load your notes: $e');
+      setState(() => _error = couldnt('load your notes', e));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  void _signOut() {
+  Future<void> _signOut() async {
+    final notes = _notes;
+    if (notes != null && notes.unsaved) await notes.send();
     widget.session.signOut();
+    if (!mounted) return;
     setState(() {
-      _token = null;
-      _lib = null;
+      _notes?.dispose();
+      _token = _notes = null;
       _empty = false;
     });
   }
 
   @override
-  Widget build(BuildContext context) {
-    if (_token == null) return _SignInPage(onSignIn: () => _signIn(choose: true), error: _error);
-    if (_lib == null) {
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'Notes',
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.light(),
+        darkTheme: AppTheme.dark(),
+        builder: (context, child) => Stack(children: [
+          child!,
+          if (_notes case final n?)
+            Positioned(
+              left: 14,
+              // On a phone the page bar takes the whole bottom edge.
+              bottom: MediaQuery.sizeOf(context).width < 700 ? 74 : 16,
+              child: SavePill(notes: n, onSignIn: _signInAgain),
+            ),
+        ]),
+        home: _home(),
+      );
+
+  Widget _home() {
+    if (_token == null && _notes == null) {
+      return _SignInPage(onSignIn: () => _signIn(choose: true), error: _error);
+    }
+    if (_notes == null) {
       return Scaffold(
         body: Center(
           child: _loading
@@ -199,8 +221,54 @@ class _WebHomeState extends State<WebHome> {
         ),
       );
     }
-    return LibraryPage(lib: _lib!, onRefresh: _load, onSignOut: _signOut, refreshing: _loading, error: _error);
+    return LibraryPage(notes: _notes!, onSignOut: _signOut);
   }
+}
+
+/// Says whether your writing is in Drive, in the corner of every page.
+class SavePill extends StatelessWidget {
+  const SavePill({super.key, required this.notes, required this.onSignIn});
+  final WebNotes notes;
+  final VoidCallback onSignIn;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: notes,
+        builder: (context, _) {
+          if (!notes.canEdit) return const SizedBox.shrink();
+          final p = context.pal;
+          final (icon, text, color) = switch (notes.state) {
+            SaveState.saved => (AppIcons.check, 'Saved', p.muted),
+            SaveState.saving => (AppIcons.syncNow, 'Saving…', p.muted),
+            SaveState.waiting => (AppIcons.cloudSync, 'Not in Drive yet, trying again', p.danger),
+            SaveState.signedOut => (AppIcons.cloudSync, 'Sign in again to save', p.danger),
+          };
+          // No tooltip: this sits above the page's own layer for those.
+          return Semantics(
+            label: notes.problem ?? 'Everything is in your Google Drive',
+            child: Material(
+              color: p.panel,
+              shape: StadiumBorder(side: BorderSide(color: p.border)),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: switch (notes.state) {
+                  SaveState.signedOut => onSignIn,
+                  SaveState.waiting => () => notes.send(),
+                  _ => null,
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(icon, size: 16, color: color),
+                    const SizedBox(width: 6),
+                    Text(text, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: color)),
+                  ]),
+                ),
+              ),
+            ),
+          );
+        },
+      );
 }
 
 class _Message extends StatelessWidget {
@@ -266,7 +334,7 @@ class _SignInPage extends StatelessWidget {
             Text('Notes', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
             Text(
-                'Your notebooks from the tablet, on any computer. Sign in with the Google account you use for '
+                'Read and write your notebooks on any computer. Sign in with the Google account you use for '
                 'Drive sync in the app.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: p.muted, height: 1.45)),
@@ -285,7 +353,7 @@ class _SignInPage extends StatelessWidget {
               Text(error!, textAlign: TextAlign.center, style: TextStyle(color: p.danger, fontSize: 13)),
             ],
             const SizedBox(height: 18),
-            Text('Read-only. The site only sees the files the Notes app made in your Drive.',
+            Text('The site only sees the files the Notes app made in your Drive.',
                 textAlign: TextAlign.center, style: TextStyle(color: p.faint, fontSize: 12)),
           ]),
         ),
@@ -297,18 +365,9 @@ class _SignInPage extends StatelessWidget {
 // ---- library ----------------------------------------------------------------------
 
 class LibraryPage extends StatefulWidget {
-  const LibraryPage(
-      {super.key,
-      required this.lib,
-      required this.onRefresh,
-      required this.onSignOut,
-      this.refreshing = false,
-      this.error});
-  final WebLibrary lib;
-  final VoidCallback onRefresh;
+  const LibraryPage({super.key, required this.notes, required this.onSignOut});
+  final WebNotes notes;
   final VoidCallback onSignOut;
-  final bool refreshing;
-  final String? error;
   @override
   State<LibraryPage> createState() => _LibraryPageState();
 }
@@ -317,10 +376,128 @@ class _LibraryPageState extends State<LibraryPage> {
   String? _folder; // null = all, '*' = favourites
   String _query = '';
   final _unlocked = <String>{};
+  bool _refreshing = false, _opening = false;
+  WebNotes get lib => widget.notes;
+
+  @override
+  void initState() {
+    super.initState();
+    lib.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(LibraryPage old) {
+    super.didUpdateWidget(old);
+    old.notes.removeListener(_changed);
+    lib.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    lib.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _refresh() async {
+    setState(() => _refreshing = true);
+    await lib.check();
+    if (mounted) setState(() => _refreshing = false);
+  }
+
+  void _toast(String text, {SnackBarAction? action}) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text), action: action));
+
+  // ---- making and changing things ----
+
+  String? get _here => _folder == '*' ? null : _folder;
+
+  Future<void> _newNotebook() async {
+    final r = await DesignSheet.show(context);
+    if (r == null) return;
+    final nb = await lib.create(title: r.title, design: r.design, folderId: _here);
+    if (mounted) await _show(nb);
+  }
+
+  Future<String?> _askName(String title, {String initial = ''}) =>
+      showDialog<String>(context: context, builder: (_) => _NameDialog(title: title, initial: initial));
+
+  Future<void> _newFolder() async {
+    final name = await _askName('New folder');
+    if (name == null) return;
+    await lib.saveFolders([...lib.folders, Folder(name: name, parentId: _here)]);
+  }
+
+  Future<void> _folderAction(Folder f, String what) async {
+    switch (what) {
+      case 'rename':
+        final name = await _askName('Rename folder', initial: f.name);
+        if (name == null) return;
+        await lib.saveFolders([
+          for (final x in lib.folders)
+            x.id == f.id ? Folder(id: x.id, name: name, parentId: x.parentId, color: x.color) : x
+        ]);
+      case 'delete':
+        if (lib.notebooks.any((m) => _within(f.id).contains(m.folderId)) ||
+            lib.folders.any((x) => x.parentId == f.id)) {
+          return _toast('Move or delete what\'s in "${f.name}" first.');
+        }
+        if (_folder == f.id) setState(() => _folder = null);
+        await lib.saveFolders([...lib.folders.where((x) => x.id != f.id)]);
+    }
+  }
+
+  Future<void> _action(NotebookMeta m, String what) async {
+    if (!await _unlock(m) || !mounted) return;
+    try {
+      switch (what) {
+        case 'design':
+          final img = m.design.coverImage;
+          final r = await DesignSheet.show(context,
+              title: m.title,
+              design: m.design,
+              isNew: false,
+              coverImageFile: img == null ? null : lib.store.assetFile(m.id, img));
+          if (r == null) return;
+          await lib.change(m.id, (nb) {
+            nb
+              ..title = r.title
+              ..design = r.design;
+          });
+        case 'star':
+          await lib.change(m.id, (nb) => nb.favorite = !m.favorite);
+        case 'move':
+          final to = await showDialog<(String?,)>(
+            context: context,
+            builder: (ctx) => SimpleDialog(title: Text('Move "${m.title}" to'), children: [
+              SimpleDialogOption(onPressed: () => Navigator.pop(ctx, (null,)), child: const Text('No folder')),
+              for (final (f, depth) in _tree)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(ctx, (f.id,)),
+                  child: Padding(padding: EdgeInsets.only(left: 18.0 * depth), child: Text(f.name)),
+                ),
+            ]),
+          );
+          if (to == null) return;
+          await lib.change(m.id, (nb) => nb.folderId = to.$1);
+        case 'trash':
+          await lib.change(m.id, (nb) => nb.deletedAt = DateTime.now());
+          if (!mounted) return;
+          _toast('"${m.title}" moved to the trash. The tablet keeps it for 30 days.',
+              action: SnackBarAction(label: 'Undo', onPressed: () => lib.change(m.id, (nb) => nb.deletedAt = null)));
+      }
+    } catch (e) {
+      if (mounted) _toast(couldnt('do that', e));
+    }
+  }
 
   /// Folders in tree order with their depth.
   List<(Folder, int)> get _tree {
-    final all = widget.lib.folders;
+    final all = lib.folders;
     final ids = all.map((f) => f.id).toSet();
     final out = <(Folder, int)>[];
     void walk(String? parent, int depth) {
@@ -341,7 +518,7 @@ class _LibraryPageState extends State<LibraryPage> {
     var grew = true;
     while (grew) {
       grew = false;
-      for (final f in widget.lib.folders) {
+      for (final f in lib.folders) {
         if (f.parentId != null && out.contains(f.parentId) && out.add(f.id)) grew = true;
       }
     }
@@ -351,7 +528,7 @@ class _LibraryPageState extends State<LibraryPage> {
   List<NotebookMeta> get _shown {
     final inFolder = _folder == null || _folder == '*' ? null : _within(_folder!);
     final q = _query.trim().toLowerCase();
-    return widget.lib.notebooks.where((m) {
+    return lib.notebooks.where((m) {
       if (_folder == '*' && !m.favorite) return false;
       if (inFolder != null && !inFolder.contains(m.folderId)) return false;
       if (q.isEmpty) return true;
@@ -361,23 +538,44 @@ class _LibraryPageState extends State<LibraryPage> {
     }).toList();
   }
 
+  Future<bool> _unlock(NotebookMeta m) async {
+    if (!m.locked || _unlocked.contains(m.id)) return true;
+    final ok = await showDialog<bool>(context: context, builder: (_) => _PinDialog(meta: m));
+    if (ok != true) return false;
+    _unlocked.add(m.id);
+    return true;
+  }
+
   Future<void> _open(NotebookMeta m) async {
-    if (m.locked && !_unlocked.contains(m.id)) {
-      final ok = await showDialog<bool>(context: context, builder: (_) => _PinDialog(meta: m));
-      if (ok != true) return;
-      _unlocked.add(m.id);
+    if (_opening || !await _unlock(m) || !mounted) return;
+    if (!lib.canEdit) {
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => NotebookPage(lib: lib, meta: m)));
+      return;
     }
-    if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => NotebookPage(lib: widget.lib, meta: m)));
+    setState(() => _opening = true);
+    try {
+      final nb = await lib.open(m.id);
+      if (mounted) await _show(nb);
+    } catch (e) {
+      if (mounted) _toast(couldnt('open "${m.title}"', e));
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  Future<void> _show(Notebook nb) async {
+    if (_opening) setState(() => _opening = false);
+    await Navigator.of(context)
+        .push(NotebookRoute<void>(builder: (_) => NotebookScreen(notebook: nb, store: lib.store)));
+    unawaited(lib.send());
   }
 
   @override
   Widget build(BuildContext context) {
     final p = context.pal;
     final wide = MediaQuery.sizeOf(context).width >= 900;
-    final lib = widget.lib;
     final shown = _shown;
-    Widget side(String? id, IconData icon, String label, int count, {Color? color, int depth = 0}) {
+    Widget side(String? id, IconData icon, String label, int count, {Color? color, int depth = 0, Folder? folder}) {
       final sel = _folder == id;
       return Padding(
         padding: EdgeInsets.only(top: 1, bottom: 1, left: 18.0 * depth),
@@ -389,7 +587,20 @@ class _LibraryPageState extends State<LibraryPage> {
           leading: Icon(icon, size: 20, color: color),
           title: Text(label,
               maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-          trailing: Text('$count', style: TextStyle(color: p.faint, fontSize: 12)),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            Text('$count', style: TextStyle(color: p.faint, fontSize: 12)),
+            if (folder != null && lib.canEdit)
+              PopupMenuButton<String>(
+                tooltip: 'Folder options',
+                icon: Icon(AppIcons.more, size: 16, color: p.faint),
+                padding: EdgeInsets.zero,
+                onSelected: (v) => _folderAction(folder, v),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'rename', child: Text('Rename')),
+                  PopupMenuItem(value: 'delete', child: Text('Delete')),
+                ],
+              ),
+          ]),
           onTap: () => setState(() => _folder = id),
         ),
       );
@@ -398,15 +609,20 @@ class _LibraryPageState extends State<LibraryPage> {
     final sidebar = [
       side(null, AppIcons.allNotebooks, 'All notebooks', lib.notebooks.length),
       side('*', AppIcons.favorites, 'Favourites', lib.notebooks.where((m) => m.favorite).length),
-      if (lib.folders.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-          child: Text('FOLDERS',
-              style: TextStyle(color: p.faint, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
-        ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 4, 2),
+        child: Row(children: [
+          Expanded(
+            child: Text('FOLDERS',
+                style: TextStyle(color: p.faint, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
+          ),
+          if (lib.canEdit)
+            IconButton(tooltip: 'New folder', onPressed: _newFolder, icon: Icon(AppIcons.newFolder, size: 18)),
+        ]),
+      ),
       for (final (f, depth) in _tree)
         side(f.id, AppIcons.folder, f.name, lib.notebooks.where((m) => _within(f.id).contains(m.folderId)).length,
-            color: Color(f.color), depth: depth),
+            color: Color(f.color), depth: depth, folder: f),
     ];
 
     final search = SizedBox(
@@ -447,8 +663,8 @@ class _LibraryPageState extends State<LibraryPage> {
           const SizedBox(width: 8),
           IconButton(
             tooltip: 'Refresh',
-            onPressed: widget.refreshing ? null : widget.onRefresh,
-            icon: widget.refreshing
+            onPressed: _refreshing ? null : _refresh,
+            icon: _refreshing
                 ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                 : Icon(AppIcons.syncNow),
           ),
@@ -490,6 +706,10 @@ class _LibraryPageState extends State<LibraryPage> {
                 ),
               ),
       ),
+      floatingActionButton: lib.canEdit
+          ? FloatingActionButton.extended(
+              onPressed: _newNotebook, icon: Icon(AppIcons.add), label: const Text('New notebook'))
+          : null,
       body: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (wide)
           Container(
@@ -502,10 +722,12 @@ class _LibraryPageState extends State<LibraryPage> {
           ),
         Expanded(
           child: Column(children: [
-            if (widget.error != null)
-              MaterialBanner(
-                content: Text(widget.error!),
-                actions: [TextButton(onPressed: widget.onSignOut, child: const Text('Sign in again'))],
+            if (_opening) const LinearProgressIndicator(minHeight: 3),
+            if (!lib.canEdit)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(28, 20, 28, 0),
+                child: Text('You can only read here for now. To write here too, update the Notes app on your tablet '
+                    'and let it sync once.'),
               ),
             Expanded(
               child: shown.isEmpty
@@ -517,7 +739,7 @@ class _LibraryPageState extends State<LibraryPage> {
                               ? 'Notebooks in this folder show up after the next sync.'
                               : 'Try another word.'))
                   : GridView.builder(
-                      padding: const EdgeInsets.fromLTRB(28, 24, 28, 40),
+                      padding: const EdgeInsets.fromLTRB(28, 24, 28, 96),
                       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                           maxCrossAxisExtent: 190, mainAxisSpacing: 26, crossAxisSpacing: 26, childAspectRatio: 0.56),
                       itemCount: shown.length,
@@ -525,6 +747,7 @@ class _LibraryPageState extends State<LibraryPage> {
                           meta: shown[i],
                           lib: lib,
                           folder: lib.folders.where((f) => f.id == shown[i].folderId).firstOrNull,
+                          onAction: lib.canEdit ? (v) => _action(shown[i], v) : null,
                           onTap: () => _open(shown[i])),
                     ),
             ),
@@ -536,9 +759,10 @@ class _LibraryPageState extends State<LibraryPage> {
 }
 
 class _NotebookCard extends StatelessWidget {
-  const _NotebookCard({required this.meta, required this.lib, required this.onTap, this.folder});
+  const _NotebookCard({required this.meta, required this.lib, required this.onTap, this.folder, this.onAction});
   final NotebookMeta meta;
-  final WebLibrary lib;
+  final WebNotes lib;
+  final ValueChanged<String>? onAction;
   final Folder? folder;
   final VoidCallback onTap;
 
@@ -562,7 +786,8 @@ class _NotebookCard extends StatelessWidget {
               if (img == null)
                 cover(null)
               else
-                FutureBuilder<Uint8List?>(future: lib.asset(meta.id, img), builder: (_, s) => cover(s.data)),
+                FutureBuilder<Uint8List?>(
+                    future: assetBytes(lib.store.assetFile(meta.id, img).path), builder: (_, s) => cover(s.data)),
               if (meta.locked)
                 Center(
                   child: Container(
@@ -577,8 +802,29 @@ class _NotebookCard extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 10),
-        Text(meta.title,
-            maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(
+            child: Text(meta.title,
+                maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
+          ),
+          if (onAction != null)
+            SizedBox(
+              height: 24,
+              child: PopupMenuButton<String>(
+                tooltip: 'Notebook options',
+                padding: EdgeInsets.zero,
+                icon: Icon(AppIcons.more, size: 18, color: p.muted),
+                onSelected: onAction,
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'design', child: Text('Rename, cover and paper…')),
+                  PopupMenuItem(
+                      value: 'star', child: Text(meta.favorite ? 'Remove from favourites' : 'Add to favourites')),
+                  const PopupMenuItem(value: 'move', child: Text('Move to folder…')),
+                  const PopupMenuItem(value: 'trash', child: Text('Move to trash')),
+                ],
+              ),
+            ),
+        ]),
         const SizedBox(height: 2),
         Text('${meta.pageCount} page${meta.pageCount == 1 ? '' : 's'} · ${_when(meta.updatedAt)}',
             maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: p.muted, fontSize: 12)),
@@ -590,6 +836,42 @@ class _NotebookCard extends StatelessWidget {
       ]),
     );
   }
+}
+
+class _NameDialog extends StatefulWidget {
+  const _NameDialog({required this.title, required this.initial});
+  final String title, initial;
+  @override
+  State<_NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<_NameDialog> {
+  late final _name = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _done() {
+    final t = _name.text.trim();
+    if (t.isNotEmpty) Navigator.pop(context, t);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: Text(widget.title),
+        content: TextField(
+            controller: _name,
+            autofocus: true,
+            onSubmitted: (_) => _done(),
+            decoration: const InputDecoration(labelText: 'Name')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: _done, child: const Text('Save')),
+        ],
+      );
 }
 
 class _PinDialog extends StatefulWidget {
@@ -630,19 +912,19 @@ class _PinDialogState extends State<_PinDialog> {
       );
 }
 
-// ---- one notebook -------------------------------------------------------------------
+// ---- one notebook, to read only (while the tablet still has an older app) -------------------------------------------------------------------
 
 class NotebookPage extends StatefulWidget {
   const NotebookPage({super.key, required this.lib, required this.meta});
-  final WebLibrary lib;
+  final WebNotes lib;
   final NotebookMeta meta;
   @override
   State<NotebookPage> createState() => _NotebookPageState();
 }
 
 class _NotebookPageState extends State<NotebookPage> {
-  late final Future<Notebook> _nb = widget.lib.notebook(widget.meta.id);
-  late final PageRenderer _renderer = PageRenderer.withLoader((f) => widget.lib.asset(widget.meta.id, f));
+  late final Future<Notebook> _nb = widget.lib.open(widget.meta.id);
+  late final PageRenderer _renderer = PageRenderer(widget.lib.store.assetsDir(widget.meta.id).path);
   final _images = <String, Future<ui.Image>>{};
   double _zoom = 1;
 

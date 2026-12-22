@@ -405,11 +405,9 @@ void main() {
     audioServiceFactory = _PreviewAudio.new;
     inkRecognizerFactory = () => null;
     await tester.runAsync(() async {
-      final p = await store.loadPrefs();
-      p
+      await store.updatePrefs((p) => p
         ..['toolsCollapsed'] = false
-        ..remove('toolbarPos');
-      await store.savePrefs(p);
+        ..remove('toolbarPos'));
     });
     final loaded = (await tester.runAsync(() => store.loadNotebook(nb.id)))!;
     await tester.pumpWidget(MaterialApp(

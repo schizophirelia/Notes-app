@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../audio/audio_controller.dart';
 import '../theme.dart';
 import '../widgets/app_icons.dart';
+import '../widgets/asset_image.dart' show onWebsite;
 import 'transcript_sheet.dart';
 
 /// Recording and playback controls, floating under the app bar.
@@ -43,16 +44,17 @@ class AudioBar extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Row(mainAxisSize: MainAxisSize.min, children: [
-              IconButton(
-                tooltip: 'Record',
-                onPressed: () async {
-                  final ok = await a.startRecording();
-                  if (!ok && context.mounted && a.error != null) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(a.error!)));
-                  }
-                },
-                icon: Icon(AppIcons.micOn, color: context.pal.danger),
-              ),
+              if (!onWebsite)
+                IconButton(
+                  tooltip: 'Record',
+                  onPressed: () async {
+                    final ok = await a.startRecording();
+                    if (!ok && context.mounted && a.error != null) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(a.error!)));
+                    }
+                  },
+                  icon: Icon(AppIcons.micOn, color: context.pal.danger),
+                ),
               if (r != null) ...[
                 IconButton.filledTonal(
                   tooltip: a.playing ? 'Pause' : 'Play',
@@ -105,11 +107,13 @@ class AudioBar extends StatelessWidget {
                             icon: Icon(AppIcons.transcript, size: 18),
                             label: const Text('Transcript'),
                           )
-                        : TextButton.icon(
-                            onPressed: () => startTranscription(context, a, r),
-                            icon: Icon(AppIcons.transcript, size: 18),
-                            label: const Text('Transcribe'),
-                          );
+                        : onWebsite
+                            ? const SizedBox.shrink()
+                            : TextButton.icon(
+                                onPressed: () => startTranscription(context, a, r),
+                                icon: Icon(AppIcons.transcript, size: 18),
+                                label: const Text('Transcribe'),
+                              );
                   },
                 ),
                 IconButton(

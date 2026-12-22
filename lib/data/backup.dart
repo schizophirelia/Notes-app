@@ -32,6 +32,7 @@ class Backup {
 
   static bool _included(String rel) =>
       !rel.endsWith('.tmp') &&
+      !rel.endsWith('.bak') &&
       (rel.startsWith('notebooks/') || rel.startsWith('templates/') || rel == 'folders.json' || rel == 'prefs.json');
 
   /// Restores a backup. Notebooks in the backup replace the same notebook on
@@ -58,6 +59,7 @@ class Backup {
       if (rel == 'prefs.json' && await out.exists()) continue; // keep this device's settings
       await out.writeAsBytes(f.content);
     }
+    store.forgetPrefs();
     return notebooks.length;
   }
 

@@ -40,11 +40,12 @@ void main() {
           },
           signOut: () {}),
       apiFor: (t) => DriveApi(t, client: drive.client),
+      store: LocalStore.at(Directory.systemTemp.createTempSync('site')),
     ));
     expect(find.text('Sign in with Google'), findsOneWidget);
     await tester.tap(find.text('Sign in with Google'));
-    for (var i = 0; i < 20 && find.text('All notebooks').evaluate().isEmpty; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    for (var i = 0; i < 300 && find.text('All notebooks').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
       await tester.pump();
     }
     expect(signIns, 1);

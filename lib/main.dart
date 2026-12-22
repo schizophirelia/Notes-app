@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'data/local_store.dart';
@@ -6,6 +7,16 @@ import 'theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Something that fails in the background is logged; it never takes the app
+  // down with it.
+  PlatformDispatcher.instance.onError = (error, stack) {
+    debugPrint('Background error: $error\n$stack');
+    return true;
+  };
+  // If one part of the screen can't be drawn, the rest stays usable.
+  if (kReleaseMode) {
+    ErrorWidget.builder = (_) => const Center(child: Icon(Icons.error_outline, color: Color(0xFF9AA3B2)));
+  }
   // PDF pages are big pictures. Keep about a dozen decoded pages around (enough
   // for smooth scrolling back and forth) without crowding a 4 GB tablet.
   PaintingBinding.instance.imageCache

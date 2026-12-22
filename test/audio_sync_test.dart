@@ -236,6 +236,18 @@ void main() {
     expect(saved.pages.first.strokes.single.audioId, saved.recordings.single.id);
   });
 
+  test('leaving while recording keeps the recording even when nothing was written', () async {
+    final nb = Notebook(title: 'Only listening');
+    await store.save(nb);
+    final c = NotebookController(nb, store);
+    final a = AudioController(c, FakeAudio(), store.assetsDir(nb.id).path);
+    await a.startRecording();
+    a.dispose();
+    c.dispose();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect((await store.loadNotebook(nb.id))!.recordings, hasLength(1));
+  });
+
   test('Drive sync waits for a recording to finish before copying it', () async {
     final nb = Notebook(title: 'Syncing');
     await store.save(nb);

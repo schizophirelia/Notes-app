@@ -13,6 +13,7 @@ dependencies:
   flutter:
     sdk: flutter
   google_mlkit_digital_ink_recognition: ^1.0.3
+  image: ^4.5.4
   image_picker: ^1.2.4
   cupertino_ui: ^1.1.8
   material_ui: ^1.13.0
@@ -29,6 +30,7 @@ dependencies:
   crypto: ^3.0.8
   flutter_secure_storage: ^11.2.0
   google_sign_in: ^7.2.0
+  file: ^7.0.1
   http: ^1.7.0
   whisper_kit: ^0.3.1
   flutter_math_fork: ^0.7.4

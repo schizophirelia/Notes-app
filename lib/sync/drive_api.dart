@@ -43,7 +43,8 @@ class DriveError implements PlainError {
 }
 
 class DriveFile {
-  DriveFile(this.id, this.name, this.props, this.modified, {this.size, this.description = ''});
+  DriveFile(this.id, this.name, this.props, this.modified,
+      {this.size, this.description = '', this.md5, this.head, this.trashed = false});
   final String id;
   final String name;
   final Map<String, String> props;
@@ -54,6 +55,12 @@ class DriveFile {
   /// to say where a PDF belongs.
   final String description;
 
+  /// Fingerprint of the content, and the id of the saved version it is.
+  final String? md5, head;
+
+  /// In Drive's trash (only known when looked up by id; lists leave them out).
+  final bool trashed;
+
   String? get key => props['key'];
 
   factory DriveFile.fromJson(Map<String, dynamic> j) => DriveFile(
@@ -63,18 +70,22 @@ class DriveFile {
         DateTime.tryParse((j['modifiedTime'] as String?) ?? ''),
         size: int.tryParse('${j['size'] ?? ''}'),
         description: (j['description'] as String?) ?? '',
+        md5: j['md5Checksum'] as String?,
+        head: j['headRevisionId'] as String?,
+        trashed: j['trashed'] == true,
       );
 }
 
 /// One saved version of a file in Drive.
 class DriveRevision {
-  DriveRevision(this.id, this.modified, {this.size, this.kept = false});
+  DriveRevision(this.id, this.modified, {this.size, this.kept = false, this.md5});
   final String id;
   final DateTime modified;
   final int? size;
 
   /// Kept for good (Drive otherwise drops old versions after 30 days).
   final bool kept;
+  final String? md5;
 }
 
 /// Returns a current access token. [refresh] asks for a new one after a 401.
@@ -88,7 +99,7 @@ class DriveApi {
 
   static const _api = 'https://www.googleapis.com/drive/v3';
   static const _upload = 'https://www.googleapis.com/upload/drive/v3';
-  static const _fields = 'id,name,appProperties,modifiedTime,size,description';
+  static const _fields = 'id,name,appProperties,modifiedTime,size,description,md5Checksum,headRevisionId,trashed';
 
   Future<http.Response> _send(String method, Uri url, {Map<String, String>? headers, Object? body}) async {
     for (var attempt = 0; attempt < 2; attempt++) {
@@ -97,7 +108,9 @@ class DriveApi {
       if (headers != null) req.headers.addAll(headers);
       if (body is String) req.body = body;
       if (body is List<int>) req.bodyBytes = body;
-      final res = await http.Response.fromStream(await _http.send(req));
+      // A connection that stalls must not leave a sync waiting for ever.
+      final sent = await _http.send(req).timeout(const Duration(minutes: 5));
+      final res = await http.Response.fromStream(sent).timeout(const Duration(minutes: 5));
       if (res.statusCode == 401 && attempt == 0) continue;
       if (res.statusCode >= 200 && res.statusCode < 300) return res;
       throw DriveError(_explain(res), status: res.statusCode);
@@ -218,18 +231,26 @@ class DriveApi {
 
   /// The saved versions of a file, newest first.
   Future<List<DriveRevision>> revisions(String fileId) async {
-    final url = Uri.parse('$_api/files/$fileId/revisions')
-        .replace(queryParameters: {'fields': 'revisions(id,modifiedTime,size,keepForever)', 'pageSize': '200'});
-    final j = jsonDecode((await _send('GET', url)).body) as Map<String, dynamic>;
-    final out = [
-      for (final r in (j['revisions'] as List?) ?? const [])
-        DriveRevision(
+    final out = <DriveRevision>[];
+    String? page;
+    do {
+      final url = Uri.parse('$_api/files/$fileId/revisions').replace(queryParameters: {
+        'fields': 'nextPageToken,revisions(id,modifiedTime,size,keepForever,md5Checksum)',
+        'pageSize': '200',
+        if (page != null) 'pageToken': page,
+      });
+      final j = jsonDecode((await _send('GET', url)).body) as Map<String, dynamic>;
+      for (final r in (j['revisions'] as List?) ?? const []) {
+        out.add(DriveRevision(
           (r as Map)['id'] as String,
           DateTime.tryParse((r['modifiedTime'] as String?) ?? '') ?? DateTime(0),
           size: int.tryParse('${r['size'] ?? ''}'),
           kept: r['keepForever'] == true,
-        ),
-    ];
+          md5: r['md5Checksum'] as String?,
+        ));
+      }
+      page = j['nextPageToken'] as String?;
+    } while (page != null);
     out.sort((a, b) => b.modified.compareTo(a.modified));
     return out;
   }
@@ -258,6 +279,18 @@ class DriveApi {
     required String mime,
     Map<String, String> props = const {},
     String? driveMime,
+  }) async =>
+      (await put(id: id, name: name, parent: parent, bytes: bytes, mime: mime, props: props, driveMime: driveMime)).id;
+
+  /// [upload], returning the file as Drive now has it.
+  Future<DriveFile> put({
+    String? id,
+    required String name,
+    required String parent,
+    required List<int> bytes,
+    required String mime,
+    Map<String, String> props = const {},
+    String? driveMime,
   }) async {
     const boundary = 'notes_sync_boundary_7f3a';
     // [driveMime] asks Drive to convert, e.g. plain text into a Google Doc.
@@ -269,11 +302,11 @@ class DriveApi {
       ..add(bytes)
       ..add(utf8.encode('\r\n--$boundary--'));
     final url = id == null
-        ? Uri.parse('$_upload/files?uploadType=multipart&fields=id')
-        : Uri.parse('$_upload/files/$id?uploadType=multipart&fields=id');
+        ? Uri.parse('$_upload/files?uploadType=multipart&fields=$_fields')
+        : Uri.parse('$_upload/files/$id?uploadType=multipart&fields=$_fields');
     final res = await _send(id == null ? 'POST' : 'PATCH', url,
         headers: {'Content-Type': 'multipart/related; boundary=$boundary'}, body: body.takeBytes());
-    return (jsonDecode(res.body) as Map)['id'] as String;
+    return DriveFile.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
   }
 
   Future<Uint8List> download(String id) async => (await _send('GET', Uri.parse('$_api/files/$id?alt=media'))).bodyBytes;

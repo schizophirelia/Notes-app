@@ -50,9 +50,7 @@ class Exam {
   }
 
   static Future<void> save(LocalStore store, List<Exam> exams) async {
-    final p = await store.loadPrefs();
-    p['exams'] = [for (final e in exams) e.toJson()];
-    await store.savePrefs(p);
+    await store.updatePrefs((p) => p['exams'] = [for (final e in exams) e.toJson()]);
   }
 
   /// Exams still to come (or today), soonest first.

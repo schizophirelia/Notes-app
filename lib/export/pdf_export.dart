@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute;
+import 'package:image/image.dart' as im;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -29,9 +31,12 @@ class PdfExporter {
       for (final (n, i) in indexes.indexed) {
         final page = nb.pages[i];
         final img = await renderer.render(page, scale: scale, withTapes: withTapes);
+        final w = img.width, h = img.height;
         final bytes = await PageRenderer.rgba(img);
-        final image = pw.RawImage(bytes: bytes, width: img.width, height: img.height);
         img.dispose();
+        renderer.clear(); // each imported page is a big picture of its own
+        // Packed page by page: a hundred raw pages at once don't fit in memory.
+        final image = pw.MemoryImage(await compute(_jpeg, (bytes, w, h)));
         doc.addPage(pw.Page(
           pageFormat: PdfPageFormat(page.width * _pt, page.height * _pt, marginAll: 0),
           build: (_) => pw.Image(image, fit: pw.BoxFit.fill),
@@ -43,6 +48,9 @@ class PdfExporter {
     }
     return doc.save();
   }
+
+  static Uint8List _jpeg((Uint8List, int, int) p) =>
+      im.encodeJpg(im.Image.fromBytes(width: p.$2, height: p.$3, bytes: p.$1.buffer, numChannels: 4), quality: 94);
 
   /// A file name made from the notebook title.
   static String fileName(String title) {

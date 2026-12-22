@@ -5,6 +5,10 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
+/// Where the player gets a recording from: its file, or on the website what
+/// Drive sent.
+Future<Source> Function(String path) audioSource = (path) async => DeviceFileSource(path);
+
 /// Records lectures and plays them back. Kept behind an interface so tests
 /// (and devices without a microphone) can swap it out.
 abstract class AudioService {
@@ -79,7 +83,7 @@ class DeviceAudioService implements AudioService {
   @override
   Future<void> play(String path, {int fromMs = 0}) async {
     if (_loaded != path) {
-      await _player.setSource(DeviceFileSource(path));
+      await _player.setSource(await audioSource(path));
       _loaded = path;
     }
     await _player.seek(Duration(milliseconds: fromMs));
