@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/physics.dart';
@@ -364,7 +365,8 @@ class DeskController extends ChangeNotifier {
     sprites.setBooks(all);
     if (_needsFirstLook && all.isNotEmpty) _firstLook();
     notifyListeners();
-    if (changed) await save();
+    // Not waited for: the desk can be used while its places are being saved.
+    if (changed) unawaited(save());
   }
 
   /// Dims everything whose title doesn't contain [query] and moves to what does.
