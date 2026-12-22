@@ -119,7 +119,7 @@ class AudioController extends ChangeNotifier {
     recording = null;
     _startedAt = null;
     c.stopRecordingStamp();
-    c.notebook.recordings.add(r);
+    c.addRecording(r);
     current = r;
     positionMs = 0;
     return r;

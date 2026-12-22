@@ -26,6 +26,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var channel: MethodChannel? = null
     private var pending: String? = null
     private var penHistory: BasicMessageChannel<Any>? = null
+    private var nativeInk: NativeInk? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -66,6 +67,7 @@ class MainActivity : FlutterFragmentActivity() {
                 else -> result.notImplemented()
             }
         }
+        nativeInk = NativeInk(this, flutterEngine.dartExecutor.binaryMessenger)
         penHistory = BasicMessageChannel(flutterEngine.dartExecutor.binaryMessenger, "notes/pen-history", StandardMessageCodec.INSTANCE)
         // Recordings to 16 kHz WAV for on-device transcription, off the UI thread.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "notes/audio").setMethodCallHandler { call, result ->
@@ -107,6 +109,8 @@ class MainActivity : FlutterFragmentActivity() {
      * for each sample], in screen pixels.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // The low-latency ink layer sees the pen first (see NativeInk).
+        nativeInk?.onTouch(ev)
         val ch = penHistory
         if (ch != null && ev.actionMasked == MotionEvent.ACTION_MOVE && ev.historySize > 0) {
             try {

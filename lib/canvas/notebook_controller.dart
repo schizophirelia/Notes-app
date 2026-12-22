@@ -3,11 +3,13 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../data/local_store.dart';
 import '../models/models.dart';
 import '../models/page_ops.dart';
 import '../sync/merge.dart';
+import 'native_ink.dart';
 import 'painters.dart' show checkboxRects;
 import 'shapes.dart';
 import 'smoothing.dart';
@@ -534,6 +536,7 @@ class NotebookController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    if (liveIsNative) NativeInk.instance.drop();
     _saveTimer?.cancel();
     _uiTimer?.cancel();
     _prepareTimer?.cancel();
@@ -565,6 +568,7 @@ class NotebookController extends ChangeNotifier {
     presets = [for (final j in p['penPresets'] as List? ?? []) PenPreset.fromJson(j as List)];
     shapeSnap = p['shapeSnap'] as bool? ?? true;
     hoverDot = p['hoverDot'] as bool? ?? false;
+    fastInk = p['fastInk'] as bool? ?? true;
     smoothing = (p['smoothing'] as int? ?? 1).clamp(0, 2);
     pressureFeel = (p['pressureFeel'] as int? ?? 1).clamp(0, 2);
     pressureOn = p['pressure'] as bool? ?? true;
@@ -600,6 +604,7 @@ class NotebookController extends ChangeNotifier {
     p['penPresets'] = [for (final x in presets) x.toJson()];
     p['shapeSnap'] = shapeSnap;
     p['hoverDot'] = hoverDot;
+    p['fastInk'] = fastInk;
     p['smoothing'] = smoothing;
     p['pressureFeel'] = pressureFeel;
     p['pressure'] = pressureOn;
@@ -754,6 +759,20 @@ class NotebookController extends ChangeNotifier {
   /// A dot under a pen hovering just above the glass, where it will land.
   /// Off unless turned on in the pen settings.
   bool hoverDot = false;
+
+  /// Fast ink: Android draws the stroke in progress straight to the screen
+  /// (see native_ink.dart). On unless turned off in the pen settings.
+  bool fastInk = true;
+
+  /// The stroke in progress is being drawn by fast ink, so the page's own
+  /// overlay leaves it out.
+  bool liveIsNative = false;
+
+  void toggleFastInk() {
+    fastInk = !fastInk;
+    notifyListeners();
+    _savePenPrefs();
+  }
 
   void toggleHoverDot() {
     hoverDot = !hoverDot;
@@ -1008,6 +1027,11 @@ class NotebookController extends ChangeNotifier {
       final pr = s.points.map((p) => p.pressure).reduce((a, b) => a + b) / s.points.length;
       s.points = [for (final o in shape) InkPoint(o.dx, o.dy, pr)];
       _snapped = true;
+      if (liveIsNative) {
+        // The page shows the clean shape from here on.
+        liveIsNative = false;
+        NativeInk.instance.drop();
+      }
       predicted.clear();
       onShapeSnapped?.call();
       notifyListeners();
@@ -1016,6 +1040,10 @@ class NotebookController extends ChangeNotifier {
 
   void cancelStroke() {
     _holdTimer?.cancel();
+    if (liveIsNative) {
+      liveIsNative = false;
+      NativeInk.instance.drop();
+    }
     liveStroke = null;
     predicted.clear();
     _tick();
@@ -1023,6 +1051,12 @@ class NotebookController extends ChangeNotifier {
 
   void endStroke() {
     _holdTimer?.cancel();
+    if (liveIsNative) {
+      liveIsNative = false;
+      // Once the page has drawn the stroke, the fast copy can go.
+      SchedulerBinding.instance.addPostFrameCallback((_) => NativeInk.instance.done());
+      SchedulerBinding.instance.scheduleFrame();
+    }
     final guided = strokeGuide != null;
     strokeGuide = null;
     final s = liveStroke;
@@ -2003,6 +2037,13 @@ class NotebookController extends ChangeNotifier {
     recordingId = null;
     recordingStartedAt = null;
     notifyListeners();
+  }
+
+  /// Adds a finished recording. It counts as an edit at once, so it is saved
+  /// even when the notebook closes right now.
+  void addRecording(Recording r) {
+    notebook.recordings.add(r);
+    _edits++;
   }
 
   /// How far into the running recording we are; null when not recording.
